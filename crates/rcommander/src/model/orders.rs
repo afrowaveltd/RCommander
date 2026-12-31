@@ -8,15 +8,28 @@ use super::Model;
 use super::workplace::WorkplaceSelection;
 use rc_runtime::durable_tasks::TaskState;
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, AddIssueRequest, CreateOrderRequest,
-    DocumentConflictResolution, DocumentHandoverBrief, InviteParticipantRequest, OrderActor,
-    OrderEventQuery, OrderEventRecord, OrderIssueKind, OrderIssueList, OrderIssueStatus,
-    OrderOutcome, OrderRole, OrderService, OrderSummary, OrderTaskView, SubmitTaskRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AddTaskDependencyRequest,
+    AssignmentChangeRequest, CreateOrderRequest, DocumentConflictResolution, DocumentHandoverBrief,
+    InviteParticipantRequest, OrderActor, OrderEventDeliveryStatus, OrderEventQuery,
+    OrderEventRecord, OrderImpactReport, OrderIssueKind, OrderIssueList, OrderIssueStatus,
+    OrderOutcome, OrderRole, OrderService, OrderSummary, OrderTaskView,
+    RecordAdaptationCompatibilityRequest, RecordAdaptationFailureRequest,
+    RecordAdaptationImplementationRequest, RecordAdaptationTestsRequest,
+    RecordAdaptationVerificationRequest, ReviewEvidenceCompatibilityRequest, SubmitTaskRequest,
     WriteArtifactRequest,
 };
 
 fn now() -> i64 {
     chrono::Local::now().timestamp()
+}
+
+fn split_form_list(value: &str) -> Vec<String> {
+    value
+        .split(['\n', ';'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 struct OrderRefreshSnapshot {
@@ -74,6 +87,27 @@ pub struct OrderUiState {
     pub issue_alternatives: String,
     pub issue_owner: String,
     pub issue_note: String,
+    pub delivery_status: Option<OrderEventDeliveryStatus>,
+    pub impact_report: Option<OrderImpactReport>,
+    pub inspected_change_id: String,
+    pub change_title: String,
+    pub change_description: String,
+    pub change_assignment: String,
+    pub change_reason: String,
+    pub change_criteria: String,
+    pub adaptation_summary: String,
+    pub adaptation_test_refs: String,
+    pub adaptation_artifact_paths: String,
+    pub adaptation_verification_refs: String,
+    pub adaptation_tests_passed: String,
+    pub adaptation_kind: String,
+    pub adaptation_next_repair: String,
+    pub dependency_task_id: String,
+    pub dependency_depends_on: String,
+    pub evidence_compat_id: String,
+    pub evidence_compat_target: String,
+    pub evidence_compat_rationale: String,
+    pub evidence_compat_compatible: bool,
 }
 
 impl Model {
@@ -701,6 +735,8 @@ impl Model {
             self.orders_ui.documents.clear();
             self.orders_ui.selected_document = None;
             self.orders_ui.issues = None;
+            self.orders_ui.delivery_status = None;
+            self.orders_ui.impact_report = None;
             return;
         };
         let order_id = detail.order.id.clone();
@@ -739,6 +775,376 @@ impl Model {
                     }
                     self.orders_ui.selected_document = Some(view);
                 }
+                self.order_delivery_status_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_delivery_status_refresh(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            self.orders_ui.delivery_status = None;
+            return;
+        };
+        if let Ok(service) = self.orders_service()
+            && let Ok(status) =
+                service.event_delivery_status(&Self::orders_actor(), &detail.order.id)
+        {
+            self.orders_ui.delivery_status = Some(status);
+        }
+    }
+
+    pub fn order_deliver_events(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .deliver_events(&Self::orders_actor(), &detail.order.id, 0, Some(200), now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(page) => {
+                let message = format!(
+                    "Delivered {} event(s) through sequence {}; acknowledged {}.",
+                    page.events.len(),
+                    page.delivered_seq,
+                    page.acknowledged_seq
+                );
+                self.order_after_mutation(Some(detail.order.id), &message);
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_mark_events_delivered(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let Some(status) = self.orders_ui.delivery_status.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .mark_events_delivered(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    status.latest_event_seq,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(seq) => self.order_after_mutation(
+                Some(detail.order.id),
+                &format!("Delivery cursor advanced to {seq}."),
+            ),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_request_change(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let criteria: Vec<String> = split_form_list(&self.orders_ui.change_criteria);
+        let request = AssignmentChangeRequest {
+            title: self.orders_ui.change_title.trim().to_string(),
+            description: self.orders_ui.change_description.clone(),
+            assignment: self.orders_ui.change_assignment.clone(),
+            reason: self.orders_ui.change_reason.clone(),
+            acceptance_criteria: if criteria.is_empty() {
+                None
+            } else {
+                Some(criteria)
+            },
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .request_assignment_change(&Self::orders_actor(), &detail.order.id, request, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(change) => {
+                self.orders_ui.change_title.clear();
+                self.orders_ui.change_description.clear();
+                self.orders_ui.change_assignment.clear();
+                self.orders_ui.change_reason.clear();
+                self.orders_ui.change_criteria.clear();
+                self.orders_ui.inspected_change_id = change.id.clone();
+                let report = self
+                    .orders_service()
+                    .and_then(|service| {
+                        service
+                            .impact_report(&Self::orders_actor(), &detail.order.id, &change.id)
+                            .map_err(|error| {
+                                (error.code().to_string(), error.message().to_string())
+                            })
+                    })
+                    .ok();
+                self.order_after_mutation(
+                    Some(detail.order.id),
+                    "Assignment change proposed; impact analysis ready.",
+                );
+                self.orders_ui.impact_report = report;
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_assess_change(&mut self, change_id: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .assess_assignment_change(&Self::orders_actor(), &detail.order.id, change_id, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(change) => {
+                let report = self
+                    .orders_service()
+                    .and_then(|service| {
+                        service
+                            .impact_report(&Self::orders_actor(), &detail.order.id, &change.id)
+                            .map_err(|error| {
+                                (error.code().to_string(), error.message().to_string())
+                            })
+                    })
+                    .ok();
+                self.order_after_mutation(Some(detail.order.id), "Impact analysis reassessed.");
+                if report.is_some() {
+                    self.orders_ui.impact_report = report;
+                }
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_withdraw_change(&mut self, change_id: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let note = if self.orders_ui.note.trim().is_empty() {
+            None
+        } else {
+            Some(self.orders_ui.note.clone())
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .withdraw_assignment_change(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    change_id,
+                    note,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(_) => {
+                self.order_after_mutation(Some(detail.order.id), "Assignment change withdrawn.")
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_load_impact(&mut self, change_id: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .impact_report(&Self::orders_actor(), &detail.order.id, change_id)
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(report) => {
+                self.orders_ui.inspected_change_id = change_id.to_string();
+                self.orders_ui.impact_report = Some(report);
+                self.orders_ui.error = None;
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_adaptation_tests(&mut self, change_id: &str) {
+        let request = RecordAdaptationTestsRequest {
+            summary: self.orders_ui.adaptation_summary.clone(),
+            test_refs: split_form_list(&self.orders_ui.adaptation_test_refs),
+        };
+        self.order_adaptation_mutation(
+            change_id,
+            move |service, actor, order| {
+                service.record_adaptation_tests(&actor, order, change_id, request, now())
+            },
+            "Adaptation tests recorded.",
+        );
+    }
+
+    pub fn order_adaptation_implement(&mut self, change_id: &str) {
+        let request = RecordAdaptationImplementationRequest {
+            summary: self.orders_ui.adaptation_summary.clone(),
+            artifact_paths: split_form_list(&self.orders_ui.adaptation_artifact_paths),
+        };
+        let change = change_id.to_string();
+        self.order_adaptation_mutation(
+            change_id,
+            move |service, actor, order| {
+                service.record_adaptation_implementation(&actor, order, &change, request, now())
+            },
+            "Adaptation implementation recorded.",
+        );
+    }
+
+    pub fn order_adaptation_compatibility(&mut self, change_id: &str) {
+        let request = RecordAdaptationCompatibilityRequest {
+            summary: self.orders_ui.adaptation_summary.clone(),
+            verification_refs: split_form_list(&self.orders_ui.adaptation_verification_refs),
+        };
+        let change = change_id.to_string();
+        self.order_adaptation_mutation(
+            change_id,
+            move |service, actor, order| {
+                service.record_adaptation_compatibility(&actor, order, &change, request, now())
+            },
+            "Compatibility/migrations validated.",
+        );
+    }
+
+    pub fn order_adaptation_verify(&mut self, change_id: &str) {
+        let request = RecordAdaptationVerificationRequest {
+            summary: self.orders_ui.adaptation_summary.clone(),
+            kind: self.orders_ui.adaptation_kind.clone(),
+            tests_passed: split_form_list(&self.orders_ui.adaptation_tests_passed),
+            verification_refs: split_form_list(&self.orders_ui.adaptation_verification_refs),
+        };
+        let change = change_id.to_string();
+        self.order_adaptation_mutation(
+            change_id,
+            move |service, actor, order| {
+                service.record_adaptation_verification(&actor, order, &change, request, now())
+            },
+            "Adaptation verified; dependent work resumed when safe.",
+        );
+    }
+
+    pub fn order_adaptation_failure(&mut self, change_id: &str) {
+        let request = RecordAdaptationFailureRequest {
+            summary: self.orders_ui.adaptation_summary.clone(),
+            next_repair: self.orders_ui.adaptation_next_repair.clone(),
+            evidence_refs: split_form_list(&self.orders_ui.adaptation_verification_refs),
+        };
+        let change = change_id.to_string();
+        self.order_adaptation_mutation(
+            change_id,
+            move |service, actor, order| {
+                service.record_adaptation_failure(&actor, order, &change, request, now())
+            },
+            "Adaptation failure recorded; dependent work remains blocked.",
+        );
+    }
+
+    fn order_adaptation_mutation<F>(&mut self, change_id: &str, action: F, message: &str)
+    where
+        F: FnOnce(
+            &OrderService,
+            OrderActor,
+            &str,
+        )
+            -> Result<rc_runtime::orders::OrderChangeRequest, rc_runtime::orders::OrderError>,
+    {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self
+            .orders_service()
+            .and_then(|service| {
+                action(&service, Self::orders_actor(), &detail.order.id)
+                    .map_err(|error| (error.code().to_string(), error.message().to_string()))
+            })
+            .map(|_| ());
+        match result {
+            Ok(()) => {
+                self.order_after_mutation(Some(detail.order.id), message);
+                let _ = change_id;
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_add_dependency(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let request = AddTaskDependencyRequest {
+            task_id: self.orders_ui.dependency_task_id.trim().to_string(),
+            depends_on_task_id: self.orders_ui.dependency_depends_on.trim().to_string(),
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .add_task_dependency(&Self::orders_actor(), &detail.order.id, request, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(_) => {
+                self.orders_ui.dependency_task_id.clear();
+                self.orders_ui.dependency_depends_on.clear();
+                self.order_after_mutation(Some(detail.order.id), "Task dependency recorded.");
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_review_evidence_compatibility(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let target = if self.orders_ui.evidence_compat_target.trim().is_empty() {
+            None
+        } else {
+            match self.orders_ui.evidence_compat_target.trim().parse::<u32>() {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    self.order_set_error(
+                        "order_invalid_arguments",
+                        "Compatibility target revision must be an integer.",
+                    );
+                    return;
+                }
+            }
+        };
+        let request = ReviewEvidenceCompatibilityRequest {
+            evidence_id: self.orders_ui.evidence_compat_id.trim().to_string(),
+            target_assignment_revision: target,
+            compatible: self.orders_ui.evidence_compat_compatible,
+            rationale: self.orders_ui.evidence_compat_rationale.clone(),
+            change_request_id: if self.orders_ui.inspected_change_id.trim().is_empty() {
+                None
+            } else {
+                Some(self.orders_ui.inspected_change_id.trim().to_string())
+            },
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .review_evidence_compatibility(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    request,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(_) => {
+                self.orders_ui.evidence_compat_id.clear();
+                self.orders_ui.evidence_compat_target.clear();
+                self.orders_ui.evidence_compat_rationale.clear();
+                self.order_after_mutation(
+                    Some(detail.order.id),
+                    "Evidence compatibility reviewed.",
+                );
             }
             Err((code, message)) => self.order_set_error(&code, &message),
         }
@@ -1511,5 +1917,281 @@ mod tests {
                 .contains("Handover brief")
         );
         let _ = order_id;
+    }
+
+    #[test]
+    fn workplace_orders_model_change_impact_delivery_adaptation_and_evidence_compat() {
+        use rc_runtime::durable_tasks::TaskState;
+        use rc_runtime::orders::{
+            AddTaskDependencyRequest, CompleteTaskRequest, OrderActor, OrderRole,
+            RecordTaskEvidenceRequest, SubmitTaskRequest, WriteArtifactRequest,
+        };
+        let fixture = Fixture::new();
+        let mut model = fixture.model();
+        model.orders_refresh();
+        model.orders_toggle_create();
+        model.orders_ui.create_title = "Build SQLite storage".into();
+        model.orders_ui.create_description = "Storage workspace".into();
+        model.orders_ui.create_assignment =
+            "Implement and verify SQLite storage for the workspace.".into();
+        model.create_order_from_form();
+        let order_id = model.orders_ui.orders[0].id.clone();
+        let service = model.orders_service().unwrap();
+        let actor = OrderActor::owner();
+        let mut now = chrono::Local::now().timestamp();
+        let mut tick = || {
+            now += 1;
+            now
+        };
+        service.activate_order(&actor, &order_id, tick()).unwrap();
+        service
+            .invite_participant(
+                &actor,
+                &order_id,
+                InviteParticipantRequest {
+                    principal_id: "agent.worker".into(),
+                    role: OrderRole::Worker,
+                    capabilities: None,
+                },
+                tick(),
+            )
+            .unwrap();
+        let storage = service
+            .submit_task(
+                &actor,
+                &order_id,
+                SubmitTaskRequest {
+                    title: "Implement SQLite storage layer".into(),
+                    objective: "Create SQLite persistence and storage tests.".into(),
+                    responsible_worker_id: Some("agent.worker".into()),
+                    task_type: None,
+                    domain: None,
+                    parent_task_id: None,
+                },
+                tick(),
+            )
+            .unwrap();
+        let storage_task = storage.link.task_id.clone();
+        service
+            .transition_task(
+                &actor,
+                &order_id,
+                &storage_task,
+                1,
+                TaskState::Ready,
+                None,
+                tick(),
+            )
+            .unwrap();
+        let evidence = service
+            .record_task_evidence(
+                &actor,
+                &order_id,
+                &storage_task,
+                RecordTaskEvidenceRequest {
+                    kind: "test_output".into(),
+                    label: "SQLite storage tests".into(),
+                    summary: Some("storage suite passed".into()),
+                    location_ref: None,
+                    digest: None,
+                    size_bytes: None,
+                },
+                tick(),
+            )
+            .unwrap();
+        service
+            .write_task_artifact(
+                &actor,
+                &order_id,
+                &storage_task,
+                WriteArtifactRequest {
+                    path: "storage/sqlite.rs".into(),
+                    content: "// SQLite storage
+"
+                    .into(),
+                    expected_revision: 0,
+                    summary: Some("SQLite storage".into()),
+                },
+                tick(),
+            )
+            .unwrap();
+        service
+            .complete_task_with_verified_result(
+                &actor,
+                &order_id,
+                &storage_task,
+                2,
+                CompleteTaskRequest {
+                    summary: "SQLite storage verified".into(),
+                    verification_code: "regression_suite".into(),
+                    evidence_refs: vec![evidence.evidence.id.clone()],
+                    note: None,
+                },
+                tick(),
+            )
+            .unwrap();
+        let mailbox = service
+            .submit_task(
+                &actor,
+                &order_id,
+                SubmitTaskRequest {
+                    title: "Implement mailbox interface".into(),
+                    objective: "Build mailbox screens.".into(),
+                    responsible_worker_id: Some("agent.worker".into()),
+                    task_type: None,
+                    domain: None,
+                    parent_task_id: None,
+                },
+                tick(),
+            )
+            .unwrap();
+        let mailbox_task = mailbox.link.task_id.clone();
+        service
+            .transition_task(
+                &actor,
+                &order_id,
+                &mailbox_task,
+                1,
+                TaskState::Ready,
+                None,
+                tick(),
+            )
+            .unwrap();
+        service
+            .transition_task(
+                &actor,
+                &order_id,
+                &mailbox_task,
+                2,
+                TaskState::Running,
+                None,
+                tick(),
+            )
+            .unwrap();
+        service
+            .add_task_dependency(
+                &actor,
+                &order_id,
+                AddTaskDependencyRequest {
+                    task_id: mailbox_task.clone(),
+                    depends_on_task_id: storage_task.clone(),
+                },
+                tick(),
+            )
+            .unwrap();
+        model.orders_refresh();
+        model.orders_ui.change_title = "Add PostgreSQL alongside SQLite".into();
+        model.orders_ui.change_description = "Additional backend".into();
+        model.orders_ui.change_assignment =
+            "Implement PostgreSQL support alongside SQLite storage.".into();
+        model.orders_ui.change_reason = "Requester needs PostgreSQL".into();
+        model.orders_ui.change_criteria = "SQLite and PostgreSQL tests pass".into();
+        model.order_request_change();
+        let change_id = model.orders_ui.inspected_change_id.clone();
+        assert!(!change_id.is_empty());
+        assert!(model.orders_ui.impact_report.is_some());
+        assert!(
+            model
+                .orders_ui
+                .impact_report
+                .as_ref()
+                .unwrap()
+                .content
+                .contains("SQLite storage")
+        );
+        model.order_deliver_events();
+        let delivery = model.orders_ui.delivery_status.clone().unwrap();
+        assert!(delivery.my_delivered_seq > 0);
+        assert_eq!(delivery.my_acknowledged_seq, 0);
+        model.order_mark_events_delivered();
+        assert_eq!(
+            model
+                .orders_ui
+                .delivery_status
+                .as_ref()
+                .unwrap()
+                .my_delivered_seq,
+            delivery.my_delivered_seq
+        );
+        model.order_load_impact(&change_id);
+        assert_eq!(
+            model
+                .orders_ui
+                .impact_report
+                .as_ref()
+                .unwrap()
+                .change_request_id,
+            change_id
+        );
+        model.order_accept_change(&change_id);
+        assert!(
+            model.orders_ui.error.is_none(),
+            "{:?}",
+            model.orders_ui.error
+        );
+        model.orders_ui.adaptation_summary = "Tests updated before adaptation".into();
+        model.orders_ui.adaptation_test_refs = "tests/storage_both".into();
+        model.order_adaptation_tests(&change_id);
+        model.orders_ui.adaptation_summary = "Storage adapted".into();
+        model.orders_ui.adaptation_artifact_paths = "storage/sqlite.rs".into();
+        model.order_adaptation_implement(&change_id);
+        model.orders_ui.adaptation_summary = "Compatibility checked".into();
+        model.orders_ui.adaptation_verification_refs = "migration: documented".into();
+        model.order_adaptation_compatibility(&change_id);
+        model.orders_ui.adaptation_summary = "Verified both backends (simulated)".into();
+        model.orders_ui.adaptation_kind = "simulated_backend_test".into();
+        model.orders_ui.adaptation_tests_passed =
+            "simulated:sqlite: pass\nsimulated:postgresql: pass".into();
+        model.orders_ui.adaptation_verification_refs = "simulated:evidence".into();
+        model.order_adaptation_verify(&change_id);
+        assert!(
+            model.orders_ui.error.is_none(),
+            "{:?}",
+            model.orders_ui.error
+        );
+        let detail = model.orders_ui.selected_detail.clone().unwrap();
+        let change = detail
+            .change_requests
+            .iter()
+            .find(|c| c.id == change_id)
+            .unwrap();
+        assert_eq!(
+            change.status,
+            rc_runtime::orders::ChangeRequestStatus::Accepted
+        );
+        assert_eq!(
+            change.stage,
+            rc_runtime::orders::ChangeLifecycleStage::Completed
+        );
+        let mailbox_view = detail
+            .tasks
+            .iter()
+            .find(|view| view.link.task_id == mailbox_task)
+            .unwrap();
+        assert_eq!(mailbox_view.task.as_ref().unwrap().state, TaskState::Ready);
+        model.orders_ui.evidence_compat_id = evidence.evidence.id.clone();
+        model.orders_ui.evidence_compat_target = "2".into();
+        model.orders_ui.evidence_compat_compatible = true;
+        model.orders_ui.evidence_compat_rationale = "SQLite contract preserved".into();
+        model.order_review_evidence_compatibility();
+        assert!(
+            model.orders_ui.error.is_none(),
+            "{:?}",
+            model.orders_ui.error
+        );
+        model.order_sync_documents();
+        model.order_open_document("implementation_status");
+        assert!(
+            model
+                .orders_ui
+                .document_editor
+                .contains("Accepted assignment revision:** r2")
+        );
+        assert!(
+            model
+                .orders_ui
+                .document_editor
+                .contains("simulated:postgresql: pass")
+        );
     }
 }

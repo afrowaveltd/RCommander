@@ -1,3 +1,12 @@
+> **Update 31 December 2026 (ORD.3).** `rc_order` adds typed intervention actions
+> (`deliver_events`, `mark_events_delivered`, `delivery_status`, `change_assess`,
+> `change_withdraw`, `impact_report`, `adaptation_tests/implement/compatibility/verify/failure`,
+> `task_dependency_add`, `task_complete`, `task_artifact_write`, `evidence_compat_review`) under the
+> existing tool count and permission catalog; observe actions include delivery catch-up/status and
+> impact reports, participate actions cover change/adaptation/evidence review. Delivery is distinct
+> from acknowledgement; event/change/impact content remains data only. See
+> [Docs/Orders-ORD3-2026-12-31.md](Orders-ORD3-2026-12-31.md).
+>
 > **Update 31 December 2026 (ORD.2).** `rc_order` now exposes standard Order documentation and
 > structured issues through typed actions (`document_list/read/handover/create/write/sync/
 > sync_all/remove/resolve_conflict/reset_block/upgrade_template`, `issue_list/add/update/

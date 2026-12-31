@@ -1,3 +1,5 @@
+> **Milestone ORD.3 (31 December 2026): collaborative interventions, impact analysis and revision-aware execution implemented.** The Workplace Orders section now exposes assignment-change proposals, impact reports, adaptation gates, revision-specific evidence compatibility, task dependencies and distinct event delivery/acknowledgement cursors, with equivalent owner CLI and MCP operations. See [Docs/Orders-ORD3-2026-12-31.md](../Orders-ORD3-2026-12-31.md).
+>
 > **Milestone ORD.2 (31 December 2026): standard Order documents and templates implemented.** The
 > native Workplace Orders section now includes a versioned document inventory with availability,
 > managed-block status, conflict reconciliation, template upgrades, handover brief and a structured

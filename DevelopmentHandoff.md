@@ -1,3 +1,49 @@
+# 2026-12-31 — Milestone ORD.3 handoff (Collaborative interventions, impact analysis and revision-aware execution)
+
+**Goal.** Make assignment interventions collaborative, durable and safe: every intervention is a
+sequenced Order event with durable delivery cursors distinct from acknowledgement; authorized
+change requests carry checkpoints, completed-work-first impact analysis, safe task fencing and an
+enforced adaptation gate (tests before adaptation, compatibility/migration validation,
+revision-specific verification) before dependent work resumes; evidence and artifacts retain
+origin assignment/task provenance; ORD.2 managed projections document current and historical
+state; equivalent Workplace UI, owner CLI and MCP operations. Branch `feat/ord3-interventions`
+from integrated `main` `6e33b578`; unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip`
+and `package-lock.json` preserved and not committed.
+
+**Branch/commits.** Branch `feat/ord3-interventions` (from `main` `6e33b578`); implementation
+commits: implementation commit on `feat/ord3-interventions` (from `6e33b578`; hash, PR and hosted run recorded in the post-merge documentation record); PR PR opened from the feature branch and merged after required checks pass (references recorded after merge); hosted **Quality gates**
+verification pending on the PR revision; PR/run/merge references recorded in the post-merge documentation record. ORD.2 post-merge documentation record `6e33b578` and its successful
+post-merge **Quality gates** run `52950755400` recorded; obsolete pending-merge wording corrected.
+
+**Changed files.** New: `crates/rc-runtime/src/orders/interventions.rs`,
+`crates/rc-runtime/src/orders/ord3_tests.rs`, `crates/rcommander/tests/orders_ord3_cli.rs`,
+`Docs/Orders-ORD3-2026-12-31.md`. Modified: `crates/rc-runtime/src/orders/{mod.rs,artifacts.rs,tasks.rs,docs/render.rs}`
+(intervention/delivery/change/impact/adaptation/provenance/attribution and projections),
+`crates/rc-runtime/src/session_store.rs` (schema v16 additive tables),
+`crates/rc-runtime/src/mailbox/tests.rs` (schema assertion v16), `crates/rc-runtime/src/external_sessions.rs`
+(`rc_order` ORD.3 actions/schema/description), `crates/rcommander/src/{external_mcp.rs,orders_cli.rs,model/orders.rs,ui/orders_view.rs}`,
+`crates/rcommander/tests/external_sessions_mcp.rs`, `locales/{en,cs,ar}.toml` and
+`crates/rc-i18n/locales/{en,cs,ar}.toml` (byte-identical), `Docs/Workplace/*`, `Docs/ExternalSessions-2E5-2026-12-28.md`,
+`ImplementationPlan.md`, `ImplementationStatus.md`, `Docs/Orders-ORD2-2026-12-31.md` (ORD.2
+post-merge CI wording), this file.
+
+**Validation.** Local Windows 11 validation: `cargo fmt --all --check` exit 0; strict workspace clippy exit 0; workspace tests **98 suites / 4 931 passed / 0 failed / 45 ignored**; all-targets **84 suites / 4 908 passed / 0 failed / 45 ignored**; Windows GNU cross-check exit 0 (2m00s, cross-check only); release build exit 0 (6m37s); focused ORD.3 runtime 12/12, docs 9/9, ORD.1 5/5, household 18/18, model 3/3, UI 1/1, i18n 5/5, CLI 1/1, docs CLI 1/1, ORD.3 CLI 1/1, external MCP 12/12; locale trees byte-identical. Hosted CI pending PR verification. See `ImplementationStatus.md` and
+`Docs/Orders-ORD3-2026-12-31.md` for the recorded matrix and known limitations.
+
+**Deliverables.** Runtime intervention/change/impact/adaptation/evidence contracts and schema
+v16; Workplace UI panels; owner CLI commands; MCP actions; ORD.2 document projections; mandatory
+acceptance scenario and additional ORD.3 tests; documentation and status/handoff records.
+
+**Known risks/limitations.** Acceptance uses isolated simulated-backend fixtures (SQLite +
+simulated PostgreSQL), explicitly not a production PostgreSQL migration; impact analysis is
+deterministic term/scope matching with explicit `unknown`, no fabricated estimates/confidence or
+semantic planning; bounded whole-document Workplace editor; no paid inference/automatic
+inference/memory ingestion; no KIT/CORE.UX/release.
+
+**Next step.** Recommended next milestone: KIT.1 (order tools as ordinary Tasks). ORD.3 is complete; no release published; KIT.1–2 and CORE.UX were not started.
+
+---
+
 # 2026-12-31 — Milestone ORD.2 handoff (Standard Order documents, templates and durable documentation)
 
 **Goal.** Make every Order a durable, transparent and transferable workspace independent of
@@ -8,7 +54,7 @@ operations, native Workplace document/issue UI with EN/CS/AR localization, and e
 coverage. Branch `feat/ord2-documents` from integrated `main` (`a7245cbd`); unrelated untracked
 `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` preserved and not committed.
 
-**Branch/commits.** Branch `feat/ord2-documents` (from integrated `main` `a7245cbd`), commit `fc33229b` (ORD.2 runtime documents/issues, schema v15, MCP `rc_order` actions, owner CLI, Workplace UI, locales, acceptance tests and documentation); PR [#105](https://github.com/afrowaveltd/RCommander/pull/105), hosted **Quality gates** run `52944800173` success on `fc33229b` (Linux workspace and Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped; Wallet regressions not path-triggered), merged fast-forward into `main` at `fc33229b`; branch `feat/ord2-documents` deleted locally and on the remote. Documentation record commit follows on `main`.
+**Branch/commits.** Branch `feat/ord2-documents` (from integrated `main` `a7245cbd`), commit `fc33229b` (ORD.2 runtime documents/issues, schema v15, MCP `rc_order` actions, owner CLI, Workplace UI, locales, acceptance tests and documentation); PR [#105](https://github.com/afrowaveltd/RCommander/pull/105), hosted **Quality gates** run `52944800173` success on `fc33229b` (Linux workspace and Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped; Wallet regressions not path-triggered), merged fast-forward into `main` at `fc33229b`; branch `feat/ord2-documents` deleted locally and on the remote. Documentation record commit `6e33b578` pushed to `main`; its post-merge **Quality gates** run `52950755400` succeeded on `6e33b578` (Linux workspace and Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped).
 
 **Changed files.** New: `crates/rc-runtime/src/orders/docs/{mod.rs,markdown.rs,render.rs,tests.rs}`,
 `crates/rc-runtime/src/orders/issues.rs`, `crates/rcommander/tests/orders_docs_cli.rs`,
@@ -27,9 +73,9 @@ actions), `crates/rcommander/src/{external_mcp.rs,orders_cli.rs,model/orders.rs,
 Orders remain excluded from household packages; no release published; hosted CI optional jobs
 (SFTP/UI snapshots/Windows artifact) not triggered.
 
-**Next step.** Await review/merge into `main` as fast-forward when gates pass (delete
-`feat/ord2-documents` after confirming merge), then record hosted CI success; recommended next
-milestone ORD.3 on this document/issue foundation (KIT.1–2 and CORE.UX remain planned).
+**Next step (superseded).** ORD.2 was merged and its post-merge CI recorded; the next milestone is
+ORD.3 (collaborative interventions, impact analysis and revision-aware execution) on this
+document/issue foundation. KIT.1–2 and CORE.UX remain planned.
 
 ---
 

@@ -22581,8 +22581,8 @@ private profile was accessed).
   **Quality gates** run `52855106968` success on head `afb4dec6` (Linux workspace and Windows
   authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped;
   Wallet regressions not triggered by path filter). PR #104 merged fast-forward into `main` at
-  `afb4dec6`; branch `feat/ord1-orders` deleted locally and on the remote. A post-merge
-  documentation record commit follows on `main`.
+  `afb4dec6`; branch `feat/ord1-orders` deleted locally and on the remote. The post-merge
+  documentation record commit `a7245cbd` was pushed to `main` (ORD.1 documentation record).
 - Documentation: `Docs/Orders-ORD1-2026-12-30.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,
@@ -22643,8 +22643,10 @@ private profile was accessed).
   authentication guard, model/tool contracts, workspace tests, clippy and release build — and
   Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs
   skipped; Wallet regressions not path-triggered). PR #105 merged fast-forward into `main` at
-  `fc33229b`; branch `feat/ord2-documents` deleted locally and on the remote. A post-merge
-  documentation record commit follows on `main`.
+  `fc33229b`; branch `feat/ord2-documents` deleted locally and on the remote. Post-merge
+  documentation record commit `6e33b578` pushed to `main`; post-merge **Quality gates** run
+  `52950755400` succeeded on `6e33b578` (Linux workspace and Windows authentication guard
+  success; optional SFTP/UI snapshots/Windows test build jobs skipped).
 - Documentation: `Docs/Orders-ORD2-2026-12-31.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`,
@@ -22653,3 +22655,77 @@ private profile was accessed).
   editor (section-scoped reads via service/CLI/MCP); no automatic summarization, autonomous
   assignment, publication, federation, postal/Parcel Box, billing/rewards, personal-memory
   ingestion or paid inference. Orders stay outside household packages by design.
+
+## 2026-12-31 — ORD.3 Collaborative interventions, impact analysis and revision-aware execution (implemented)
+
+- Existing defect corrected (red regression first): `record_task_evidence` stamped evidence with
+  the active assignment revision instead of the originating task revision. Evidence now carries
+  sealed `OrderEvidenceProvenance` with `origin_assignment_revision`, `received_assignment_revision`
+  (commit-boundary revision), task/participant/time/digest; later-revision evidence requires
+  explicit `OrderEvidenceCompatibility` review and cannot silently satisfy a newer assignment
+  revision. Artifact revisions record `origin_task_id`/`origin_assignment_revision` plus active
+  publication revision; task submission, transitions, completion, artifact publication and events
+  resolve/validate revision and task links at the write boundary; historical results preserved.
+- Interventions and delivery: every intervention (including comments) is a sequenced sealed
+  `order_events` row with actor, scope, assignment revision and typed references; comment event
+  explicitly records no replanning/automatic inference. Durable `order_event_deliveries` cursors
+  are separate from `order_event_acks` acknowledgement; bounded idempotent `deliver_events`
+  pages, `mark_events_delivered`, `event_delivery_status` for all active participants, snapshot
+  recovery, offline catch-up and late-participant history. Disclosure re-checks current
+  participation; revoked actors get `order_not_found` with no content, even with pending events.
+- Change workflow: `OrderChangeRequest` (`chg:` ids) with distinct stages
+  requested/impact_ready/approved/adapting/verifying/completed/rejected/withdrawn, pre-change
+  immutable checkpoint and durable change-checkpoint link; reject/withdraw/restore; stale order
+  revision (`order_revision_conflict`) and stale assignment revision (`order_change_request_stale`)
+  checks; concurrent proposals durable, only one accepted; acceptance is the scope decision and
+  cannot silently expand scope.
+- Completed-work-first impact analysis: deterministic typed `OrderImpactAnalysis`/items with
+  nature (`accepted_historical`/`adaptation`/`new_requirement`/`verification`/
+  `compatibility_review`/`independent`) and classification (`still_valid`/
+  `requires_compatibility_review`/`requires_modification`/`requires_replacement`/
+  `requires_removal`/`requires_additional_verification`/`new_requirement`/`unknown`), preserved
+  history flag, adaptation requirement, dependencies, risks/alternatives/questions and optional
+  estimates (rendered "not estimated" when absent); report via `impact_report`; accepted
+  historical results never reclassified as original defects.
+- Safe adaptation gate: acceptance publishes revised assignment (preserving original r1) and
+  creates adaptation Required or justified Empty; affected unfinished tasks pause at safe points
+  with dependency closure (`order_task_dependencies`), blocked tasks cannot transition/publish,
+  independent tasks continue; enforced sequence tests updated → adapted → compatibility/migration
+  validated → revision-specific verification → resume, with failures recording next repair and
+  keeping the path blocked; out-of-order calls return `order_adaptation_invalid_transition`.
+  Restart recovery at impact/adaptation stages; handoff to replacement participant.
+- ORD.2 projection extension: managed Assignment/ImplementationPlan/ImplementationStatus/
+  ChangeLog/ImpactAnalysis/Decisions/TestPlan/Issues/DevelopmentHandoff blocks show pending
+  proposals, stages, impact classifications/summary/report, adaptation status/blocked tasks/
+  failures/verification, revision-specific evidence provenance/compatibility and current/historical
+  revisions; manual content, overrides and conflict reconciliation preserved; interrupted sync
+  heals without false conflict; repeated sync idempotent.
+- Surfaces: Workplace Orders UI change proposal/impact viewer/assess/withdraw/adaptation gate/
+  dependency/evidence-compat/delivery panels; owner CLI `orders` new commands (confirm-gated
+  mutations, JSON); MCP `rc_order` 15 new actions under existing 30 tools/permission catalog with
+  action-scoped observe/participate checks; 47 new keys × en/cs/ar in both byte-identical locale
+  trees; RTL-safe labels, no polling/paid inference/automatic memory ingestion.
+- Storage: session schema v15 → **v16** additive (`order_task_dependencies`,
+  `order_event_deliveries`, `order_evidence_provenance`, `order_evidence_compatibilities` +
+  indexes; existing `order_change_requests`/`order_events` remain compatible with new
+  impact/adaptation/reference fields in sealed JSON records); mailbox schema assertion updated;
+  orders excluded from household packages; unrelated untracked backup and `package-lock.json`
+  preserved.
+- Tests added: `crates/rc-runtime/src/orders/ord3_tests.rs` (12 runtime ORD.3 tests including
+  mandatory acceptance, delivery/duplicate/replay/late-join/revocation, comments, stale/rejected/
+  withdrawn/simultaneous, concurrent evidence and concurrent change requests, restarts, handoff,
+  empty adaptation, unauthorized zero effects, manual overrides/interrupted sync, two-customer
+  shared-worker isolation, delayed old evidence/artifact), `crates/rcommander/tests/orders_ord3_cli.rs`
+  (separate-process CLI end-to-end), `external_sessions_mcp` ORD.3 test (separate-process MCP) and
+  `model::orders::tests` 3/3 including UI model flow.
+- Validation: Local Windows 11 validation (2026-12-31, `--locked --offline` unless noted): `cargo fmt --all --check` exit 0; `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` exit 0; `cargo test --locked --offline --workspace` **98 suites / 4 931 passed / 0 failed / 45 ignored**; `cargo test --locked --offline --workspace --all-targets` **84 suites / 4 908 passed / 0 failed / 45 ignored**; `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0 in 2m00s (cross-check only; no GNU link/test run); `cargo build --locked --offline --workspace --release` exit 0 in 6m37s (397s). Focused runs (post-final revision): `rc-runtime orders::ord3_tests` 12/12, `orders::docs::tests` 9/9, `orders::tests` 5/5, `household::tests` 18/18; `rcommander model::orders::tests` 3/3, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1, `orders_docs_cli` 1/1, `orders_ord3_cli` 1/1, `external_sessions_mcp` 12/12; locale trees byte-identical; `Cargo.lock` unchanged.
+- Hosted CI: Hosted GitHub **Quality gates** are required on the actual PR revision before merge; PR number, run ID, result and merge commit are recorded in the post-merge documentation record and implementation status.
+- Documentation: `Docs/Orders-ORD3-2026-12-31.md` (new); updates to
+  `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`; ORD.2 post-merge CI
+  `52950755400` and documentation-record wording corrected in status/handoff. No release published.
+- Deferred/known limitations: simulated-backend acceptance fixture (SQLite + simulated PostgreSQL,
+  not production PostgreSQL migration); deterministic scope/title/term impact classification, no
+  semantic planning or fabricated estimates/confidence; bounded whole-document Workplace editor;
+  no automatic inference/paid calls, federation, billing, rewards, public publication, animated
+  workplace, KIT.1/2 or CORE.UX; orders stay outside household packages.

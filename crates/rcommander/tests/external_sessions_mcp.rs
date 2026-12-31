@@ -3926,3 +3926,458 @@ fn separate_process_order_documents_issues_sync_conflicts_and_restart() {
     assert!(err, "{still_denied}");
     assert!(still_denied.to_string().contains("order_not_found"));
 }
+
+#[test]
+fn separate_process_order_interventions_impact_adaptation_and_revision_evidence() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let alpha_perms = [
+        "external.orders.observe",
+        "external.orders.participate",
+        "external.orders.manage",
+    ];
+    let worker_perms = ["external.orders.observe", "external.orders.participate"];
+    let (_, alpha) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "ord3-alpha",
+        "ord3-alpha-1",
+        "customer.alpha",
+        "Alpha requester",
+        "model-one",
+        &alpha_perms,
+    );
+    let (_, worker) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "ord3-worker",
+        "ord3-worker-1",
+        "agent.worker",
+        "Worker",
+        "model-one",
+        &worker_perms,
+    );
+    let (order, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "create",
+            "title": "Build SQLite storage",
+            "description": "Storage workspace",
+            "assignment": "Implement and verify SQLite storage for the workspace.",
+            "acceptance_criteria": ["SQLite and PostgreSQL storage tests pass"]
+        }),
+    );
+    assert!(!err, "{order}");
+    let order_id = order["order"]["id"].as_str().unwrap().to_string();
+    let (activated, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "activate", "order_id": order_id}),
+    );
+    assert!(!err, "{activated}");
+    let (invited, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "invite", "order_id": order_id, "principal_id": "agent.worker", "role": "worker"}),
+    );
+    assert!(!err, "{invited}");
+    // Completed verified SQLite storage under revision 1.
+    let (storage, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_submit", "order_id": order_id,
+            "title": "Implement SQLite storage layer",
+            "objective": "Create the initial SQLite persistence layer and storage tests.",
+            "responsible_worker_id": "agent.worker"
+        }),
+    );
+    assert!(!err, "{storage}");
+    let storage_task = storage["link"]["task_id"].as_str().unwrap().to_string();
+    let (ready, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_transition", "order_id": order_id, "task_id": storage_task,
+            "expected_revision": 1, "state": "ready"
+        }),
+    );
+    assert!(!err, "{ready}");
+    let ready_rev = ready["task"]["record_revision"].as_u64().unwrap();
+    let (evidence, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_evidence", "order_id": order_id, "task_id": storage_task,
+            "kind": "test_output", "label": "SQLite storage tests",
+            "summary": "All SQLite storage tests passed",
+            "location_ref": "artifact:evidence/sqlite-tests.txt"
+        }),
+    );
+    assert!(!err, "{evidence}");
+    let evidence_id = evidence["evidence"]["id"].as_str().unwrap().to_string();
+    assert_eq!(evidence["origin_assignment_revision"], 1);
+    let (artifact, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_artifact_write", "order_id": order_id, "task_id": storage_task,
+            "path": "storage/sqlite.rs", "content": "// SQLite storage backend\n",
+            "expected_revision": 0, "summary": "SQLite storage"
+        }),
+    );
+    assert!(!err, "{artifact}");
+    assert_eq!(artifact["revision"]["assignment_revision"], 1);
+    assert_eq!(artifact["revision"]["origin_task_id"], storage_task);
+    let (completed, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_complete", "order_id": order_id, "task_id": storage_task,
+            "expected_revision": ready_rev, "summary": "SQLite storage verified",
+            "verification_code": "regression_suite", "evidence_refs": [evidence_id]
+        }),
+    );
+    assert!(!err, "{completed}");
+    assert_eq!(completed["task"]["state"], "completed");
+    // Dependent mailbox work plus independent documentation work.
+    let (mailbox, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_submit", "order_id": order_id,
+            "title": "Implement mailbox interface",
+            "objective": "Build mailbox screens and message adapters.",
+            "responsible_worker_id": "agent.worker"
+        }),
+    );
+    assert!(!err, "{mailbox}");
+    let mailbox_task = mailbox["link"]["task_id"].as_str().unwrap().to_string();
+    let (mb_ready, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "task_transition", "order_id": order_id, "task_id": mailbox_task, "expected_revision": 1, "state": "ready"}),
+    );
+    assert!(!err, "{mb_ready}");
+    let mb_rev = mb_ready["task"]["record_revision"].as_u64().unwrap();
+    let (mb_running, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "task_transition", "order_id": order_id, "task_id": mailbox_task, "expected_revision": mb_rev, "state": "running"}),
+    );
+    assert!(!err, "{mb_running}");
+    let (docs, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_submit", "order_id": order_id,
+            "title": "Prepare release checklist",
+            "objective": "Draft user documentation checklist.",
+            "responsible_worker_id": "agent.worker"
+        }),
+    );
+    assert!(!err, "{docs}");
+    let docs_task = docs["link"]["task_id"].as_str().unwrap().to_string();
+    let (docs_ready, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "task_transition", "order_id": order_id, "task_id": docs_task, "expected_revision": 1, "state": "ready"}),
+    );
+    assert!(!err, "{docs_ready}");
+    let docs_rev = docs_ready["task"]["record_revision"].as_u64().unwrap();
+    let (_, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "task_transition", "order_id": order_id, "task_id": docs_task, "expected_revision": docs_rev, "state": "running"}),
+    );
+    assert!(!err);
+    let (dep, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_dependency_add", "order_id": order_id,
+            "task_id": mailbox_task, "depends_on_task_id": storage_task
+        }),
+    );
+    assert!(!err, "{dep}");
+    let (change, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "request_change", "order_id": order_id,
+            "title": "Add PostgreSQL alongside SQLite",
+            "description": "Support PostgreSQL as an additional storage backend.",
+            "assignment": "Implement PostgreSQL support alongside SQLite storage with compatibility checks.",
+            "reason": "Requester needs PostgreSQL storage."
+        }),
+    );
+    assert!(!err, "{change}");
+    let change_id = change["id"].as_str().unwrap().to_string();
+    assert_eq!(change["stage"], "impact_ready");
+    let (report, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "impact_report", "order_id": order_id, "change_id": change_id}),
+    );
+    assert!(!err, "{report}");
+    let report_text = report["content"].as_str().unwrap();
+    assert!(report_text.contains(&storage_task));
+    assert!(report_text.contains(&mailbox_task));
+    assert!(report_text.contains(&docs_task));
+    assert!(report_text.contains("historical evidence preserved: yes"));
+    // Delivery cursors and idempotent replay, separate from ack.
+    let (delivered, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "deliver_events", "order_id": order_id, "after_seq": 0, "limit": 200}),
+    );
+    assert!(!err, "{delivered}");
+    assert!(
+        delivered["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "change_impact_ready")
+    );
+    let delivered_seq = delivered["delivered_seq"].as_i64().unwrap();
+    assert!(delivered_seq > 0);
+    assert_eq!(delivered["acknowledged_seq"], 0);
+    let (delivered_again, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "deliver_events", "order_id": order_id, "after_seq": 0, "limit": 200}),
+    );
+    assert!(!err, "{delivered_again}");
+    assert_eq!(delivered_again["delivered_seq"], delivered_seq);
+    assert_eq!(
+        delivered["events"].as_array().unwrap().len(),
+        delivered_again["events"].as_array().unwrap().len()
+    );
+    let (status, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "delivery_status", "order_id": order_id}),
+    );
+    assert!(!err, "{status}");
+    assert_eq!(status["my_delivered_seq"], delivered_seq);
+    assert_eq!(status["my_acknowledged_seq"], 0);
+    let (marked, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "mark_events_delivered", "order_id": order_id, "seq": delivered_seq}),
+    );
+    assert!(!err, "{marked}");
+    assert_eq!(marked, delivered_seq);
+    // Tasks are fenced and independent work continues.
+    let (tasks, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "task_list", "order_id": order_id}),
+    );
+    assert!(!err, "{tasks}");
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["link"]["task_id"] == mailbox_task.as_str())
+            .unwrap()["task"]["state"],
+        "blocked"
+    );
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["link"]["task_id"] == docs_task.as_str())
+            .unwrap()["task"]["state"],
+        "running"
+    );
+    let (order_now, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "get", "order_id": order_id}),
+    );
+    assert!(!err, "{order_now}");
+    let expected = order_now["order"]["record_revision"].as_u64().unwrap();
+    let (accepted, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "accept_change", "order_id": order_id, "change_id": change_id, "expected_order_revision": expected}),
+    );
+    assert!(!err, "{accepted}");
+    assert_eq!(accepted["order"]["current_assignment_revision"], 2);
+    // Tests first; failed regression blocks; retry and verify resumes mailbox.
+    let (early, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "adaptation_implement", "order_id": order_id, "change_id": change_id, "summary": "premature"}),
+    );
+    assert!(err, "{early}");
+    assert!(
+        early
+            .to_string()
+            .contains("order_adaptation_invalid_transition")
+    );
+    let (tested, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_tests", "order_id": order_id, "change_id": change_id,
+            "summary": "Storage backend tests updated", "test_refs": ["tests/storage_both"]
+        }),
+    );
+    assert!(!err, "{tested}");
+    let (implemented, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_implement", "order_id": order_id, "change_id": change_id,
+            "summary": "Storage adapter generalized", "artifact_paths": ["storage/sqlite.rs"]
+        }),
+    );
+    assert!(!err, "{implemented}");
+    let (failed, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_failure", "order_id": order_id, "change_id": change_id,
+            "summary": "Simulated migration regression failed",
+            "next_repair": "Fix legacy row migration and rerun both suites"
+        }),
+    );
+    assert!(!err, "{failed}");
+    assert_eq!(failed["adaptation"]["status"], "failed");
+    let (_, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_tests", "order_id": order_id, "change_id": change_id,
+            "summary": "Legacy row regression added", "test_refs": ["tests/storage_legacy_rows"]
+        }),
+    );
+    assert!(!err);
+    let (_, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_implement", "order_id": order_id, "change_id": change_id,
+            "summary": "Legacy migration adapter implemented",
+            "artifact_paths": ["storage/migration.rs"]
+        }),
+    );
+    assert!(!err);
+    let (_, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_compatibility", "order_id": order_id, "change_id": change_id,
+            "summary": "Compatibility and migrations validated",
+            "verification_refs": ["migration: documented"]
+        }),
+    );
+    assert!(!err);
+    let (verified, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "adaptation_verify", "order_id": order_id, "change_id": change_id,
+            "summary": "Verified both backends (simulated)",
+            "kind": "simulated_backend_test",
+            "tests_passed": ["simulated:sqlite: pass", "simulated:postgresql: pass"],
+            "verification_refs": ["simulated:both-backends-evidence"]
+        }),
+    );
+    assert!(!err, "{verified}");
+    assert_eq!(verified["adaptation"]["status"], "completed");
+    assert_eq!(verified["stage"], "completed");
+    let (tasks, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "task_list", "order_id": order_id}),
+    );
+    assert!(!err, "{tasks}");
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["link"]["task_id"] == mailbox_task.as_str())
+            .unwrap()["task"]["state"],
+        "ready"
+    );
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["link"]["task_id"] == docs_task.as_str())
+            .unwrap()["task"]["state"],
+        "running"
+    );
+    let (compat, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "evidence_compat_review", "order_id": order_id,
+            "evidence_id": evidence_id, "compatible": true,
+            "rationale": "SQLite contract preserved and re-verified after adaptation",
+            "target_assignment_revision": 2, "change_id": change_id
+        }),
+    );
+    assert!(!err, "{compat}");
+    assert_eq!(compat["compatible"], true);
+    let (_, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_create", "order_id": order_id, "document_key": "impact_analysis"}),
+    );
+    assert!(!err);
+    let (_, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_sync_all", "order_id": order_id}),
+    );
+    assert!(!err);
+    let (status_doc, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_read", "order_id": order_id, "document_key": "implementation_status"}),
+    );
+    assert!(!err, "{status_doc}");
+    let text = status_doc["content"].as_str().unwrap();
+    assert!(text.contains("Accepted assignment revision:** r2"));
+    assert!(text.contains("simulated:postgresql: pass"));
+    assert!(text.contains("compatible for r2"));
+    assert!(text.contains(&change_id));
+    let (export, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "export", "order_id": order_id}),
+    );
+    assert!(!err, "{export}");
+    assert!(
+        export["evidence_provenance"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["evidence_id"] == evidence_id.as_str()
+                && r["origin_assignment_revision"] == 1)
+    );
+    assert!(
+        export["evidence_compatibilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["compatible"] == true)
+    );
+    assert!(
+        export["task_dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["task_id"] == mailbox_task.as_str())
+    );
+}

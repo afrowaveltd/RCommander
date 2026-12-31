@@ -8,10 +8,13 @@ use crate::household_runtime;
 use rc_core::config::config_dir;
 use rc_runtime::durable_tasks::TaskState;
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AssignmentChangeRequest,
-    CreateOrderRequest, DocumentConflictResolution, DocumentTemplateVariant,
-    InviteParticipantRequest, OrderActor, OrderEventQuery, OrderIssueKind, OrderIssueStatus,
-    OrderOutcome, OrderRole, OrderService, SubmitTaskRequest, UpdateIssueRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AddTaskDependencyRequest,
+    AssignmentChangeRequest, CompleteTaskRequest, CreateOrderRequest, DocumentConflictResolution,
+    DocumentTemplateVariant, InviteParticipantRequest, OrderActor, OrderEventQuery, OrderIssueKind,
+    OrderIssueStatus, OrderOutcome, OrderRole, OrderService, RecordAdaptationCompatibilityRequest,
+    RecordAdaptationFailureRequest, RecordAdaptationImplementationRequest,
+    RecordAdaptationTestsRequest, RecordAdaptationVerificationRequest,
+    ReviewEvidenceCompatibilityRequest, SubmitTaskRequest, UpdateIssueRequest,
     WriteArtifactRequest,
 };
 use serde_json::{Value, json};
@@ -107,6 +110,19 @@ struct Options {
     evidence: Option<String>,
     assistance_needed: Option<String>,
     clear_owner: bool,
+    compatible: Option<bool>,
+    target_revision: Option<u32>,
+    depends_on: Option<String>,
+    seq: Option<i64>,
+    next_repair: Option<String>,
+    verification_code: Option<String>,
+    test_refs: Vec<String>,
+    verification_refs: Vec<String>,
+    tests_passed: Vec<String>,
+    artifact_paths: Vec<String>,
+    evidence_refs: Vec<String>,
+    evidence_id: Option<String>,
+    rationale: Option<String>,
     positional: Vec<String>,
 }
 
@@ -155,7 +171,11 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
             "--location" | "--location-ref" => o.location_ref = Some(v("--location")?),
             "--digest" => o.digest = Some(v("--digest")?),
             "--artifact-id" => o.artifact_id = Some(v("--artifact-id")?),
-            "--artifact-path" => o.artifact_path = Some(v("--artifact-path")?),
+            "--artifact-path" => {
+                let value = v("--artifact-path")?;
+                o.artifact_path = Some(value.clone());
+                o.artifact_paths.push(value);
+            }
             "--artifact-revision" => {
                 o.artifact_revision = Some(
                     v("--artifact-revision")?
@@ -250,6 +270,31 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
             "--evidence" => o.evidence = Some(v("--evidence")?),
             "--assistance-needed" => o.assistance_needed = Some(v("--assistance-needed")?),
             "--clear-owner" => o.clear_owner = true,
+            "--compatible" => o.compatible = Some(true),
+            "--incompatible" => o.compatible = Some(false),
+            "--target-revision" => {
+                o.target_revision = Some(
+                    v("--target-revision")?
+                        .parse()
+                        .map_err(|_| CliError::usage("integer"))?,
+                )
+            }
+            "--depends-on" => o.depends_on = Some(v("--depends-on")?),
+            "--seq" => {
+                o.seq = Some(
+                    v("--seq")?
+                        .parse()
+                        .map_err(|_| CliError::usage("integer"))?,
+                )
+            }
+            "--next-repair" => o.next_repair = Some(v("--next-repair")?),
+            "--verification-code" => o.verification_code = Some(v("--verification-code")?),
+            "--test-ref" => o.test_refs.push(v("--test-ref")?),
+            "--verification-ref" => o.verification_refs.push(v("--verification-ref")?),
+            "--test-passed" => o.tests_passed.push(v("--test-passed")?),
+            "--evidence-ref" => o.evidence_refs.push(v("--evidence-ref")?),
+            "--evidence-id" => o.evidence_id = Some(v("--evidence-id")?),
+            "--rationale" => o.rationale = Some(v("--rationale")?),
             other if other.starts_with("--") => {
                 return Err(CliError::usage(format!("unknown option `{other}`")));
             }
@@ -309,7 +354,13 @@ pub fn run(args: &[String]) -> Option<i32> {
         return None;
     }
     let rest = &args[1..];
-    let flags = ["--json", "--confirm", "--clear-owner"];
+    let flags = [
+        "--json",
+        "--confirm",
+        "--clear-owner",
+        "--compatible",
+        "--incompatible",
+    ];
     let mut command: Option<String> = None;
     let mut tokens: Vec<String> = Vec::new();
     let mut index = 0;
@@ -336,7 +387,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let json_output = options.json;
     if matches!(command.as_str(), "help" | "--help" | "-h") {
         println!(
-            "usage: rcommander orders [--json] [--confirm] <command>\n  list | create | show <order> | events <order> | ack <order> <seq> | export <order>\n  activate|pause|resume|complete|cancel <order> | technical-failure <order>\n  invite <order> --principal <id> --role worker|observer|requester | remove <order> --principal <id>\n  request-change <order> | accept-change <order> <change-id> | reject-change <order> <change-id>\n  artifacts <order> | read <order> <path|art:id> [--revision N] | write <order> <path> --content ... --expected-revision N\n  diff <order> <artifact> [--from N --to N] | comment <order> --body ... | comments <order> | decision <order>\n  tasks <order> | task-submit <order> | task-transition <order> <task-id> --state S --expected-task-revision N\n  task-evidence <order> <task-id> | checkpoint|handoff|takeover <order>\n  docs <order> | doc-read <order> <doc-key> [--section S] | doc-create <order> <doc-key> [--template-variant V]\n  doc-write <order> <doc-key> --content ... --expected-revision N | doc-sync <order> [doc-key]\n  doc-remove <order> <doc-key> | doc-resolve <order> <doc-key> <conflict-id> --resolution accept_generated|keep_manual\n  doc-reset-block <order> <doc-key> <block-id> --expected-revision N | doc-upgrade <order> <doc-key> --expected-revision N\n  handover-brief <order> [--max-bytes N] | issues <order> | issue-add <order> --kind question|blocker --title ... --body ...\n  issue-update <order> <issue-id> --expected-revision N ... | issue-status <order> <issue-id> --state S --expected-revision N [--note ...]\nMutations require --confirm. JSON output is always used."
+            "usage: rcommander orders [--json] [--confirm] <command>\n  list | create | show <order> | events <order> | ack <order> <seq> | export <order>\n  activate|pause|resume|complete|cancel <order> | technical-failure <order>\n  invite <order> --principal <id> --role worker|observer|requester | remove <order> --principal <id>\n  request-change <order> | accept-change <order> <change-id> | reject-change <order> <change-id>\n  artifacts <order> | read <order> <path|art:id> [--revision N] | write <order> <path> --content ... --expected-revision N\n  diff <order> <artifact> [--from N --to N] | comment <order> --body ... | comments <order> | decision <order>\n  tasks <order> | task-submit <order> | task-transition <order> <task-id> --state S --expected-task-revision N\n  task-evidence <order> <task-id> | checkpoint|handoff|takeover <order>\n  docs <order> | doc-read <order> <doc-key> [--section S] | doc-create <order> <doc-key> [--template-variant V]\n  doc-write <order> <doc-key> --content ... --expected-revision N | doc-sync <order> [doc-key]\n  doc-remove <order> <doc-key> | doc-resolve <order> <doc-key> <conflict-id> --resolution accept_generated|keep_manual\n  doc-reset-block <order> <doc-key> <block-id> --expected-revision N | doc-upgrade <order> <doc-key> --expected-revision N\n  handover-brief <order> [--max-bytes N] | issues <order> | issue-add <order> --kind question|blocker --title ... --body ...\n  issue-update <order> <issue-id> --expected-revision N ... | issue-status <order> <issue-id> --state S --expected-revision N [--note ...]\n  deliver-events <order> [--after-seq N] [--limit N] | mark-delivered <order> <seq> | delivery-status <order>\n  impact <order> <change-id> | assess-change|withdraw-change <order> <change-id> [--note ...]\n  adapt-tests|adapt-implement|adapt-compat <order> <change-id> --summary ... (refs options) | adapt-verify <order> <change-id> --summary ...\n  adapt-fail <order> <change-id> --summary ... --next-repair ...\n  task-depend <order> <task-id> --depends-on <task-id> | task-complete <order> <task-id> --summary ... --evidence-ref ID --expected-revision N\n  task-write <order> <task-id> <path> --content ... --expected-revision N | evidence-compat <order> <evidence-id> --compatible|--incompatible --rationale ...\nMutations require --confirm except event read/delivery cursors. JSON output is always used."
         );
         return Some(0);
     }
@@ -871,6 +922,203 @@ fn execute(service: &OrderService, command: &str, o: &Options) -> Result<Value, 
             })?)
             .ok_or_else(|| CliError::usage("unknown issue status"))?;
             json!({"ok": true, "data": service.set_issue_status(&actor, &id, &issue_id, expected, status, o.note.clone(), now)?})
+        }
+        "deliver-events" | "deliver" => {
+            let id = order_id_of(o)?;
+            json!({"ok": true, "data": service.deliver_events(&actor, &id, o.after_seq, o.limit, now)?})
+        }
+        "mark-delivered" => {
+            let id = order_id_of(o)?;
+            let seq = o
+                .seq
+                .or_else(|| o.positional.get(1).and_then(|value| value.parse().ok()))
+                .ok_or_else(|| CliError::usage("mark-delivered requires <order> <seq> or --seq"))?;
+            json!({"ok": true, "data": {"delivered_seq": service.mark_events_delivered(&actor, &id, seq, now)?}})
+        }
+        "delivery-status" => {
+            json!({"ok": true, "data": service.event_delivery_status(&actor, &order_id_of(o)?)?})
+        }
+        "impact" | "impact-report" => {
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.impact_report(&actor, &id, &change_id)?})
+        }
+        "assess-change" | "change-assess" => {
+            need_confirm(o, "orders assess-change")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.assess_assignment_change(&actor, &id, &change_id, now)?})
+        }
+        "withdraw-change" | "change-withdraw" => {
+            need_confirm(o, "orders withdraw-change")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.withdraw_assignment_change(&actor, &id, &change_id, o.note.clone(), now)?})
+        }
+        "adapt-tests" | "adaptation-tests" => {
+            need_confirm(o, "orders adapt-tests")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.record_adaptation_tests(&actor, &id, &change_id, RecordAdaptationTestsRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                test_refs: o.test_refs.clone(),
+            }, now)?})
+        }
+        "adapt-implement" | "adaptation-implement" => {
+            need_confirm(o, "orders adapt-implement")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.record_adaptation_implementation(&actor, &id, &change_id, RecordAdaptationImplementationRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                artifact_paths: o.artifact_paths.clone(),
+            }, now)?})
+        }
+        "adapt-compat" | "adaptation-compatibility" => {
+            need_confirm(o, "orders adapt-compat")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.record_adaptation_compatibility(&actor, &id, &change_id, RecordAdaptationCompatibilityRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                verification_refs: o.verification_refs.clone(),
+            }, now)?})
+        }
+        "adapt-verify" | "adaptation-verify" => {
+            need_confirm(o, "orders adapt-verify")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.record_adaptation_verification(&actor, &id, &change_id, RecordAdaptationVerificationRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                kind: o.kind.clone().unwrap_or_default(),
+                tests_passed: o.tests_passed.clone(),
+                verification_refs: o.verification_refs.clone(),
+            }, now)?})
+        }
+        "adapt-fail" | "adaptation-failure" => {
+            need_confirm(o, "orders adapt-fail")?;
+            let id = order_id_of(o)?;
+            let change_id = o
+                .change_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("change id is required"))?;
+            json!({"ok": true, "data": service.record_adaptation_failure(&actor, &id, &change_id, RecordAdaptationFailureRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                next_repair: o.next_repair.clone().ok_or_else(|| CliError::usage("--next-repair is required"))?,
+                evidence_refs: o.evidence_refs.clone(),
+            }, now)?})
+        }
+        "task-depend" | "task-dependency-add" => {
+            need_confirm(o, "orders task-depend")?;
+            let id = order_id_of(o)?;
+            let task_id = o
+                .task_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("task id is required"))?;
+            let depends_on = o
+                .depends_on
+                .clone()
+                .ok_or_else(|| CliError::usage("--depends-on <task-id> is required"))?;
+            json!({"ok": true, "data": service.add_task_dependency(&actor, &id, AddTaskDependencyRequest { task_id, depends_on_task_id: depends_on }, now)?})
+        }
+        "task-complete" => {
+            need_confirm(o, "orders task-complete")?;
+            let id = order_id_of(o)?;
+            let task_id = o
+                .task_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("task id is required"))?;
+            let expected = o
+                .expected_revision
+                .or(o.expected_order_revision)
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            json!({"ok": true, "data": service.complete_task_with_verified_result(&actor, &id, &task_id, expected, CompleteTaskRequest {
+                summary: o.summary.clone().ok_or_else(|| CliError::usage("--summary is required"))?,
+                verification_code: o.verification_code.clone().unwrap_or_default(),
+                evidence_refs: o.evidence_refs.clone(),
+                note: o.note.clone(),
+            }, now)?})
+        }
+        "task-write" | "task-artifact-write" => {
+            need_confirm(o, "orders task-write")?;
+            let id = order_id_of(o)?;
+            let task_id = o
+                .task_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("task id is required"))?;
+            let path = o
+                .path
+                .clone()
+                .or_else(|| o.positional.get(2).cloned())
+                .ok_or_else(|| CliError::usage("artifact path is required"))?;
+            let content = if let Some(file) = &o.content_file {
+                let metadata = std::fs::metadata(file)
+                    .map_err(|_| CliError::usage("content file is unavailable"))?;
+                if metadata.len() > 512 * 1024 {
+                    return Err(CliError::usage(
+                        "content file exceeds the 512 KiB artifact limit",
+                    ));
+                }
+                std::fs::read_to_string(file)
+                    .map_err(|_| CliError::usage("content file must be UTF-8 text"))?
+            } else {
+                o.content
+                    .clone()
+                    .ok_or_else(|| CliError::usage("--content or --content-file is required"))?
+            };
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required (0 creates)"))?;
+            json!({"ok": true, "data": service.write_task_artifact(&actor, &id, &task_id, WriteArtifactRequest { path, content, expected_revision: expected, summary: o.summary.clone() }, now)?})
+        }
+        "evidence-compat" | "evidence-compatibility" => {
+            need_confirm(o, "orders evidence-compat")?;
+            let id = order_id_of(o)?;
+            let evidence_id = o
+                .evidence_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("evidence id is required"))?;
+            let compatible = o
+                .compatible
+                .ok_or_else(|| CliError::usage("--compatible or --incompatible is required"))?;
+            json!({"ok": true, "data": service.review_evidence_compatibility(&actor, &id, ReviewEvidenceCompatibilityRequest {
+                evidence_id,
+                target_assignment_revision: o.target_revision,
+                compatible,
+                rationale: o.rationale.clone().or(o.note.clone()).or(o.summary.clone()).ok_or_else(|| CliError::usage("--rationale is required"))?,
+                change_request_id: o.change_id.clone(),
+            }, now)?})
         }
         other => return Err(CliError::usage(format!("unknown orders command `{other}`"))),
     };

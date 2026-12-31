@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 15;
+pub const SESSION_SCHEMA_VERSION: u32 = 16;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1529,6 +1529,61 @@ CREATE TABLE IF NOT EXISTS order_issues (
 );
 CREATE INDEX IF NOT EXISTS idx_order_issues_order
     ON order_issues(order_id, kind, status, created_at ASC, id ASC);
+"#,
+    },
+    Migration {
+        version: 16,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS order_task_dependencies (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    task_id TEXT NOT NULL,
+    depends_on_task_id TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (order_id, task_id, depends_on_task_id),
+    CHECK (task_id <> depends_on_task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_order_task_dependencies_order
+    ON order_task_dependencies(order_id, task_id, depends_on_task_id);
+CREATE TABLE IF NOT EXISTS order_event_deliveries (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    principal_id TEXT NOT NULL,
+    delivered_seq INTEGER NOT NULL DEFAULT 0,
+    delivered_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (order_id, principal_id),
+    CHECK (delivered_seq >= 0)
+);
+CREATE TABLE IF NOT EXISTS order_evidence_provenance (
+    evidence_id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    task_id TEXT NOT NULL,
+    origin_assignment_revision INTEGER NOT NULL,
+    received_assignment_revision INTEGER NOT NULL,
+    recorded_by TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(evidence_id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_evidence_provenance_order
+    ON order_evidence_provenance(order_id, recorded_at ASC, evidence_id ASC);
+CREATE TABLE IF NOT EXISTS order_evidence_compatibilities (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    evidence_id TEXT NOT NULL,
+    target_assignment_revision INTEGER NOT NULL,
+    compatible INTEGER NOT NULL,
+    assessed_by TEXT NOT NULL,
+    assessed_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_evidence_compatibilities_order
+    ON order_evidence_compatibilities(order_id, evidence_id, target_assignment_revision, assessed_at ASC);
 "#,
     },
 ];

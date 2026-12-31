@@ -1587,7 +1587,7 @@ fn search_sort_labels_preferences_export_and_schema_migration_are_durable() {
 
     let schema = fixture.store.database().schema_version().unwrap();
     assert_eq!(schema, crate::session_store::SESSION_SCHEMA_VERSION);
-    assert_eq!(schema, 15);
+    assert_eq!(schema, 16);
     let restarted = fixture.restart();
     let reloaded = restarted.preferences(&beta.mailbox_id).unwrap();
     assert!(!reloaded.notifications_enabled);

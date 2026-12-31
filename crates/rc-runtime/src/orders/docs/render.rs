@@ -51,7 +51,7 @@ pub fn format_time(timestamp: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
-fn evidence_lines(evidence: &[EvidenceReference]) -> Vec<String> {
+fn evidence_lines(data: &ProjectionData, evidence: &[EvidenceReference]) -> Vec<String> {
     evidence
         .iter()
         .map(|item| {
@@ -70,8 +70,41 @@ fn evidence_lines(evidence: &[EvidenceReference]) -> Vec<String> {
                 .as_deref()
                 .map(|value| format!(" — {}", single_line(value)))
                 .unwrap_or_default();
+            let provenance = data
+                .detail
+                .evidence_provenance
+                .iter()
+                .find(|record| record.evidence_id == item.id);
+            let current = data.detail.order.current_assignment_revision;
+            let origin = provenance.map(|record| record.origin_assignment_revision);
+            let received = provenance.map(|record| record.received_assignment_revision);
+            let compatibility = data
+                .detail
+                .evidence_compatibilities
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.evidence_id == item.id
+                        && record.target_assignment_revision == current
+                })
+                .map(|record| {
+                    format!(
+                        "{} for r{current} (by `{}` at {}: {})",
+                        if record.compatible { "compatible" } else { "not compatible" },
+                        record.assessed_by,
+                        format_time(record.assessed_at),
+                        single_line(&record.rationale)
+                    )
+                })
+                .unwrap_or_else(|| {
+                    if origin == Some(current) {
+                        format!("originating revision r{current} (current)")
+                    } else {
+                        format!("requires compatibility review for r{current}")
+                    }
+                });
             format!(
-                "- Evidence `{}` (task `{}`, kind `{}`): {} — location `{}`{}; recorded {}{}",
+                "- Evidence `{}` (task `{}`, kind `{}`): {} — location `{}`{}; recorded {}{} · origin assignment r{} · received under r{} · compatibility: {}",
                 item.id,
                 item.task_id,
                 item.kind,
@@ -79,10 +112,100 @@ fn evidence_lines(evidence: &[EvidenceReference]) -> Vec<String> {
                 location,
                 digest,
                 format_time(item.created_at),
-                summary
+                summary,
+                origin
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                received
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                compatibility
             )
         })
         .collect()
+}
+
+fn evidence_count_for_revision(data: &ProjectionData, revision: u32) -> usize {
+    data.detail
+        .evidence_provenance
+        .iter()
+        .filter(|record| record.origin_assignment_revision == revision)
+        .count()
+}
+
+fn change_progress_lines(detail: &OrderDetail) -> Vec<String> {
+    let mut lines = Vec::new();
+    for change in &detail.change_requests {
+        let mut line = format!(
+            "- Change `{}` — {} · status `{}` · stage `{}` · base r{}",
+            change.id,
+            single_line(&change.title),
+            change.status.code(),
+            change.stage.code(),
+            change.base_revision
+        );
+        if let Some(revision) = change.assignment_revision {
+            line.push_str(&format!(" · accepted r{revision}"));
+        }
+        if let Some(impact) = &change.impact {
+            line.push_str(&format!(
+                " · impact: {} affected completed item(s), {} fenced task(s), empty adaptation set: {}",
+                impact.completed_work.iter().filter(|item| item.requires_adaptation).count(),
+                impact.blocked_task_ids.len(),
+                impact.empty_adaptation_set
+            ));
+        }
+        if let Some(adaptation) = &change.adaptation {
+            line.push_str(&format!(
+                " · adaptation `{}` {}",
+                adaptation.id,
+                adaptation.status.code()
+            ));
+            if let Some(justification) = &adaptation.justification {
+                line.push_str(&format!(" ({})", single_line(justification)));
+            }
+            if let Some(last_failure) = adaptation.failures.last() {
+                line.push_str(&format!(
+                    " · last failure: {} · next repair: {}",
+                    single_line(&last_failure.summary),
+                    single_line(&last_failure.next_repair)
+                ));
+            }
+            if let Some(verification) = &adaptation.verification {
+                line.push_str(&format!(
+                    " · verified r{} by `{}` ({})",
+                    verification.assignment_revision,
+                    verification.recorded_by,
+                    single_line(&verification.kind)
+                ));
+            }
+        }
+        lines.push(line);
+        for blocked in &change.blocked_tasks {
+            lines.push(format!(
+                "  - Task `{}` was `{}` · paused {} · {} · {}",
+                blocked.task_id,
+                blocked.previous_state,
+                format_time(blocked.blocked_at),
+                single_line(&blocked.reason),
+                if let Some(resumed) = blocked.resumed_at {
+                    format!(
+                        "resumed {} by `{}`{}",
+                        format_time(resumed),
+                        blocked.resumed_by.as_deref().unwrap_or("unknown"),
+                        blocked
+                            .resume_note
+                            .as_deref()
+                            .map(|note| format!(" — {}", single_line(note)))
+                            .unwrap_or_default()
+                    )
+                } else {
+                    "still paused pending adaptation verification".into()
+                }
+            ));
+        }
+    }
+    lines
 }
 
 fn render_assignment(detail: &OrderDetail) -> String {
@@ -260,9 +383,87 @@ fn render_status(data: &ProjectionData) -> String {
         .and_then(|checkpoint| checkpoint.pending_next_step.as_deref())
     {
         out.push_str(&format!(
-            "- **Recorded pending next step:** {}\n",
+            "- **Recorded pending next step:** {}
+",
             single_line(step)
         ));
+    }
+    let pending_changes = detail
+        .change_requests
+        .iter()
+        .filter(|change| change.status == ChangeRequestStatus::Requested)
+        .count();
+    let active_adaptation = detail
+        .change_requests
+        .iter()
+        .find(|change| {
+            change
+                .adaptation
+                .as_ref()
+                .is_some_and(|adaptation| !adaptation.status.is_complete())
+        })
+        .and_then(|change| {
+            change
+                .adaptation
+                .as_ref()
+                .map(|adaptation| (change, adaptation))
+        });
+    out.push_str(&format!(
+        "- **Pending proposed changes:** {pending_changes}
+"
+    ));
+    if let Some((change, adaptation)) = active_adaptation {
+        out.push_str(&format!(
+            "- **First active implementation block:** adaptation `{}` for change `{}` (r{}) is `{}` — tests first, then affected completed work, compatibility/migrations, regressions, revision-specific evidence; dependent work remains paused until verification.
+",
+            adaptation.id,
+            change.id,
+            adaptation.assignment_revision,
+            adaptation.status.code()
+        ));
+    } else {
+        out.push_str(
+            "- **First active implementation block:** no unfinished adaptation gate
+",
+        );
+    }
+    out.push_str(
+        "
+### Progress by assignment revision
+
+",
+    );
+    for revision in &detail.revisions {
+        let task_count = detail
+            .task_links
+            .iter()
+            .filter(|link| link.assignment_revision == revision.revision)
+            .count();
+        let evidence_count = evidence_count_for_revision(data, revision.revision);
+        out.push_str(&format!(
+            "- **r{}** — {} · accepted {} · tasks originating in revision: {task_count} · evidence originating in revision: {evidence_count}{}
+",
+            revision.revision,
+            single_line(&revision.title),
+            format_time(revision.created_at),
+            revision
+                .change_request_id
+                .as_deref()
+                .map(|id| format!(" · change `{id}`"))
+                .unwrap_or_default()
+        ));
+    }
+    if !detail.change_requests.is_empty() {
+        out.push_str(
+            "
+### Change, impact and adaptation progress
+
+",
+        );
+        for line in change_progress_lines(detail) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     out
 }
@@ -373,7 +574,7 @@ fn render_results(data: &ProjectionData) -> String {
                 task.id,
                 single_line(&task.title)
             ));
-            for line in evidence_lines(evidence) {
+            for line in evidence_lines(data, evidence) {
                 out.push_str(&line);
                 out.push('\n');
             }
@@ -381,6 +582,54 @@ fn render_results(data: &ProjectionData) -> String {
     }
     if !any {
         out.push_str("_No verification evidence recorded yet; evidence is missing._\n");
+    }
+    out.push_str("\n### Revision-specific adaptation verification\n\n");
+    let mut any_verification = false;
+    for change in &data.detail.change_requests {
+        if let Some(adaptation) = &change.adaptation {
+            if let Some(verification) = &adaptation.verification {
+                any_verification = true;
+                out.push_str(&format!(
+                    "- Change `{}` r{} — verification `{}` ({}): {} · tests: {} · references: {}\n",
+                    change.id,
+                    verification.assignment_revision,
+                    verification.id,
+                    single_line(&verification.kind),
+                    single_line(&verification.summary),
+                    if verification.tests_passed.is_empty() {
+                        "none recorded".into()
+                    } else {
+                        verification
+                            .tests_passed
+                            .iter()
+                            .map(|item| single_line(item))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    },
+                    if verification.verification_refs.is_empty() {
+                        "none recorded".into()
+                    } else {
+                        verification
+                            .verification_refs
+                            .iter()
+                            .map(|item| single_line(item))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    }
+                ));
+            }
+            for failure in &adaptation.failures {
+                out.push_str(&format!(
+                    "- Historical failed adaptation attempt for change `{}`: {} · next repair: {}\n",
+                    change.id,
+                    single_line(&failure.summary),
+                    single_line(&failure.next_repair)
+                ));
+            }
+        }
+    }
+    if !any_verification {
+        out.push_str("_No revision-specific adaptation verification recorded yet._\n");
     }
     if let Some(outcome) = data.detail.order.outcome {
         out.push_str(&format!(
@@ -570,8 +819,45 @@ fn render_handoff(data: &ProjectionData) -> String {
             ));
         }
     }
+    out.push_str("\n### Revision, impact and adaptation continuity\n\n");
+    if detail.change_requests.is_empty() {
+        out.push_str("- No assignment changes recorded yet.\n");
+    } else {
+        for line in change_progress_lines(detail) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if let Some(change) = detail.change_requests.last()
+        && let Some(impact) = &change.impact
+    {
+        out.push_str(&format!(
+            "- **Latest impact summary:** {}\n",
+            single_line(&impact.summary)
+        ));
+    }
+    if let Some(change) = detail.change_requests.last()
+        && let Some(adaptation) = &change.adaptation
+    {
+        if let Some(justification) = &adaptation.justification {
+            out.push_str(&format!(
+                "- **Adaptation justification:** {}\n",
+                single_line(justification)
+            ));
+        }
+        if let Some(next) = adaptation
+            .failures
+            .last()
+            .map(|failure| failure.next_repair.as_str())
+        {
+            out.push_str(&format!(
+                "- **Next repair action:** {}\n",
+                single_line(next)
+            ));
+        }
+    }
     out.push_str(
-        "\n### Safe resumption\n\nRead the accepted assignment, the shared drawer artifacts and the latest checkpoint above. A replacement participant continues from these shared artifacts without access to any former participant's private memory, personal mailbox or residential files.\n",
+        "\n### Safe resumption\n\nRead the accepted assignment, the shared drawer artifacts and the latest checkpoint above. Before resuming dependent unfinished work, confirm that the latest adaptation gate is verified for the current revision; historical evidence from earlier revisions is preserved but requires explicit compatibility review before reuse. A replacement participant continues from these shared artifacts without access to any former participant's private memory, personal mailbox or residential files.\n",
     );
     out
 }
@@ -620,13 +906,50 @@ fn render_revisions(detail: &OrderDetail) -> String {
         }
         out.push('\n');
         out.push_str(&format!("  - Reason: {}\n", single_line(&change.reason)));
+        out.push_str(&format!(
+            "  - Lifecycle stage: `{}` · checkpoint {}{}\n",
+            change.stage.code(),
+            change.checkpoint_id.as_deref().unwrap_or("none"),
+            change
+                .assignment_revision
+                .map(|revision| format!(" · accepted revision r{revision}"))
+                .unwrap_or_default()
+        ));
+        if let Some(impact) = &change.impact {
+            out.push_str(&format!("  - Impact: {}\n", single_line(&impact.summary)));
+        }
+        if let Some(adaptation) = &change.adaptation {
+            out.push_str(&format!(
+                "  - Adaptation `{}` (r{}): `{}`{}\n",
+                adaptation.id,
+                adaptation.assignment_revision,
+                adaptation.status.code(),
+                adaptation
+                    .justification
+                    .as_deref()
+                    .map(|justification| format!(" — {}", single_line(justification)))
+                    .unwrap_or_default()
+            ));
+            if let Some(verification) = &adaptation.verification {
+                out.push_str(&format!(
+                    "    - Verified r{} by `{}` ({}): {}\n",
+                    verification.assignment_revision,
+                    verification.recorded_by,
+                    single_line(&verification.kind),
+                    single_line(&verification.summary)
+                ));
+            }
+        }
+        if let Some(note) = &change.decision_note {
+            out.push_str(&format!("  - Decision note: {}\n", single_line(note)));
+        }
     }
     out
 }
 
 fn render_revision_context(detail: &OrderDetail) -> String {
     let order = &detail.order;
-    format!(
+    let mut out = format!(
         "- **Order:** `{}` — {} · state `{}`\n- **Current accepted revision:** r{}\n- **Last updated:** {}\n- **Original assignment preserved:** r1\n- **Latest change request:** {}\n",
         order.id,
         single_line(&order.title),
@@ -643,7 +966,27 @@ fn render_revision_context(detail: &OrderDetail) -> String {
                 change.status.code()
             ))
             .unwrap_or_else(|| "none".into())
-    )
+    );
+    if !detail.change_requests.is_empty() {
+        out.push_str("\n## Change impact and adaptation\n\n");
+        for line in change_progress_lines(detail) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if let Some(change) = detail
+        .change_requests
+        .iter()
+        .rev()
+        .find(|change| change.impact.is_some())
+        && let Some(impact) = &change.impact
+    {
+        out.push('\n');
+        out.push_str(&interventions::render_impact_report(impact));
+    } else {
+        out.push_str("\n_No impact analysis has been recorded yet._\n");
+    }
+    out
 }
 
 fn render_evidence(data: &ProjectionData) -> String {
@@ -660,7 +1003,7 @@ fn render_evidence(data: &ProjectionData) -> String {
                 task.id,
                 single_line(&task.title)
             ));
-            for line in evidence_lines(evidence) {
+            for line in evidence_lines(data, evidence) {
                 out.push_str(&line);
                 out.push('\n');
             }
@@ -668,6 +1011,75 @@ fn render_evidence(data: &ProjectionData) -> String {
     }
     if !any {
         out.push_str("_No verification evidence recorded yet; evidence is missing._\n");
+    }
+    out.push_str("\n### Adaptation and regression evidence by revision\n\n");
+    let mut any_adaptation = false;
+    for change in &data.detail.change_requests {
+        if let Some(adaptation) = &change.adaptation {
+            if let Some(tests) = &adaptation.tests {
+                any_adaptation = true;
+                out.push_str(&format!(
+                    "- Change `{}` r{} tests updated by `{}`: {} · refs: {}\n",
+                    change.id,
+                    adaptation.assignment_revision,
+                    tests.recorded_by,
+                    single_line(&tests.summary),
+                    tests
+                        .test_refs
+                        .iter()
+                        .map(|item| single_line(item))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
+            }
+            if let Some(compatibility) = &adaptation.compatibility {
+                any_adaptation = true;
+                out.push_str(&format!(
+                    "- Change `{}` r{} compatibility/migrations: {}{}\n",
+                    change.id,
+                    adaptation.assignment_revision,
+                    single_line(&compatibility.summary),
+                    if compatibility.verification_refs.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " · refs: {}",
+                            compatibility
+                                .verification_refs
+                                .iter()
+                                .map(|item| single_line(item))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    }
+                ));
+            }
+            if let Some(verification) = &adaptation.verification {
+                any_adaptation = true;
+                out.push_str(&format!(
+                    "- Change `{}` r{} verification `{}` kind `{}` by `{}`: {} · tests passed: {} · refs: {}\n",
+                    change.id,
+                    verification.assignment_revision,
+                    verification.id,
+                    single_line(&verification.kind),
+                    verification.recorded_by,
+                    single_line(&verification.summary),
+                    if verification.tests_passed.is_empty() {
+                        "none".into()
+                    } else {
+                        verification.tests_passed.iter().map(|item| single_line(item)).collect::<Vec<_>>().join("; ")
+                    },
+                    if verification.verification_refs.is_empty() {
+                        "none".into()
+                    } else {
+                        verification.verification_refs.iter().map(|item| single_line(item)).collect::<Vec<_>>().join("; ")
+                    }
+                ));
+            }
+        }
+    }
+    if !any_adaptation {
+        out.push_str("_No adaptation-specific tests or verification recorded yet._\n");
     }
     out
 }

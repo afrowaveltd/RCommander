@@ -39,11 +39,15 @@ use rc_runtime::memory::{
     MemoryShareScope, OfferRequest, SqliteMemoryService, UpdateAlbumRequest,
 };
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AssignmentChangeRequest,
-    CreateOrderRequest, DocumentConflictResolution, DocumentTemplateVariant,
-    InviteParticipantRequest, OrderActor, OrderCapability, OrderError, OrderEventQuery,
-    OrderIssueKind, OrderIssueStatus, OrderOutcome, OrderRole, OrderService,
-    RecordTaskEvidenceRequest, SubmitTaskRequest, UpdateIssueRequest, WriteArtifactRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AddTaskDependencyRequest,
+    AssignmentChangeRequest, CompleteTaskRequest, CreateOrderRequest, DocumentConflictResolution,
+    DocumentTemplateVariant, InviteParticipantRequest, OrderActor, OrderCapability, OrderError,
+    OrderEventQuery, OrderIssueKind, OrderIssueStatus, OrderOutcome, OrderRole, OrderService,
+    RecordAdaptationCompatibilityRequest, RecordAdaptationFailureRequest,
+    RecordAdaptationImplementationRequest, RecordAdaptationTestsRequest,
+    RecordAdaptationVerificationRequest, RecordTaskEvidenceRequest,
+    ReviewEvidenceCompatibilityRequest, SubmitTaskRequest, UpdateIssueRequest,
+    WriteArtifactRequest,
 };
 use rc_runtime::residence::{
     DoorSettings, DoorState, ResidenceService, ResidentKind, ResidentState, RoomUpdateRequest,
@@ -2289,6 +2293,19 @@ impl ExternalMcpServer {
                 "clear_owner",
                 "status",
                 "resolution_note",
+                "evidence_id",
+                "target_assignment_revision",
+                "rationale",
+                "compatible",
+                "verification_refs",
+                "tests_passed",
+                "test_refs",
+                "artifact_paths",
+                "evidence_refs",
+                "next_repair",
+                "depends_on_task_id",
+                "verification_code",
+                "seq",
             ],
         )?;
         let credentials = parse_credentials(map)?;
@@ -2309,6 +2326,10 @@ impl ExternalMcpServer {
             "document_read",
             "document_handover",
             "issue_list",
+            "deliver_events",
+            "mark_events_delivered",
+            "delivery_status",
+            "impact_report",
         ];
         let manage = [
             "create",
@@ -2349,13 +2370,24 @@ impl ExternalMcpServer {
             "issue_add",
             "issue_update",
             "issue_set_status",
+            "change_assess",
+            "change_withdraw",
+            "adaptation_tests",
+            "adaptation_implement",
+            "adaptation_compatibility",
+            "adaptation_verify",
+            "adaptation_failure",
+            "task_dependency_add",
+            "task_complete",
+            "task_artifact_write",
+            "evidence_compat_review",
         ]
         .contains(&action.as_str())
         {
             AgentToolPermission::ExternalOrdersParticipate
         } else {
             return Err(invalid(format!(
-                "unknown orders action `{action}`; expected list, get, events, ack_events, create, activate, pause, resume, complete, cancel, record_technical_failure, invite, remove_participant, request_change, accept_change, reject_change, artifact_list, artifact_read, artifact_write, artifact_diff, comment_add, comment_list, decision_add, task_submit, task_list, task_transition, task_evidence, checkpoint, handoff, takeover, export, document_list, document_read, document_handover, document_create, document_write, document_sync, document_sync_all, document_remove, document_resolve_conflict, document_reset_block, document_upgrade_template, issue_list, issue_add, issue_update or issue_set_status"
+                "unknown orders action `{action}`; expected list, get, events, ack_events, create, activate, pause, resume, complete, cancel, record_technical_failure, invite, remove_participant, request_change, accept_change, reject_change, artifact_list, artifact_read, artifact_write, artifact_diff, comment_add, comment_list, decision_add, task_submit, task_list, task_transition, task_evidence, checkpoint, handoff, takeover, export, document_list, document_read, document_handover, document_create, document_write, document_sync, document_sync_all, document_remove, document_resolve_conflict, document_reset_block, document_upgrade_template, issue_list, issue_add, issue_update, issue_set_status, deliver_events, mark_events_delivered, delivery_status, change_assess, change_withdraw, impact_report, adaptation_tests, adaptation_implement, adaptation_compatibility, adaptation_verify, adaptation_failure, task_dependency_add, task_complete, task_artifact_write or evidence_compat_review"
             )));
         };
         let actor = self.order_actor(&credentials, permission, now)?;
@@ -2857,6 +2889,203 @@ impl ExternalMcpServer {
                     expected as u64,
                     status,
                     note,
+                    now,
+                ))
+            }
+            "deliver_events" => {
+                let after = opt_i64(map, "after_seq")?.unwrap_or(0).max(0);
+                let limit = opt_i64(map, "limit")?.map(|value| value.clamp(1, 200) as usize);
+                order_result(
+                    self.orders
+                        .deliver_events(&actor, &order_id()?, after, limit, now),
+                )
+            }
+            "mark_events_delivered" => {
+                let seq = opt_i64(map, "seq")?
+                    .or(opt_i64(map, "after_seq")?)
+                    .ok_or_else(|| {
+                        invalid("`seq` is required for mark_events_delivered.".into())
+                    })?;
+                order_result(
+                    self.orders
+                        .mark_events_delivered(&actor, &order_id()?, seq, now),
+                )
+            }
+            "delivery_status" => {
+                order_result(self.orders.event_delivery_status(&actor, &order_id()?))
+            }
+            "change_assess" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.assess_assignment_change(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    now,
+                ))
+            }
+            "change_withdraw" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.withdraw_assignment_change(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    opt_string(map, "note")?,
+                    now,
+                ))
+            }
+            "impact_report" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.impact_report(&actor, &order_id()?, &change_id))
+            }
+            "adaptation_tests" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.record_adaptation_tests(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    RecordAdaptationTestsRequest {
+                        summary: required_string(map, "summary")?,
+                        test_refs: string_list(map, "test_refs")?,
+                    },
+                    now,
+                ))
+            }
+            "adaptation_implement" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.record_adaptation_implementation(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    RecordAdaptationImplementationRequest {
+                        summary: required_string(map, "summary")?,
+                        artifact_paths: string_list(map, "artifact_paths")?,
+                    },
+                    now,
+                ))
+            }
+            "adaptation_compatibility" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.record_adaptation_compatibility(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    RecordAdaptationCompatibilityRequest {
+                        summary: required_string(map, "summary")?,
+                        verification_refs: string_list(map, "verification_refs")?,
+                    },
+                    now,
+                ))
+            }
+            "adaptation_verify" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.record_adaptation_verification(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    RecordAdaptationVerificationRequest {
+                        summary: required_string(map, "summary")?,
+                        kind: opt_string(map, "kind")?.unwrap_or_default(),
+                        tests_passed: string_list(map, "tests_passed")?,
+                        verification_refs: string_list(map, "verification_refs")?,
+                    },
+                    now,
+                ))
+            }
+            "adaptation_failure" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.record_adaptation_failure(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    RecordAdaptationFailureRequest {
+                        summary: required_string(map, "summary")?,
+                        next_repair: required_string(map, "next_repair")?,
+                        evidence_refs: string_list(map, "evidence_refs")?,
+                    },
+                    now,
+                ))
+            }
+            "task_dependency_add" => {
+                let task_id = required_string(map, "task_id")?;
+                let depends_on_task_id = required_string(map, "depends_on_task_id")?;
+                order_result(self.orders.add_task_dependency(
+                    &actor,
+                    &order_id()?,
+                    AddTaskDependencyRequest {
+                        task_id,
+                        depends_on_task_id,
+                    },
+                    now,
+                ))
+            }
+            "task_complete" => {
+                let task_id = required_string(map, "task_id")?;
+                let expected = opt_i64(map, "expected_revision")?.ok_or_else(|| {
+                    invalid("`expected_revision` is required for task_complete.".into())
+                })?;
+                if expected < 1 {
+                    return Err(invalid("`expected_revision` must be at least 1.".into()));
+                }
+                order_result(self.orders.complete_task_with_verified_result(
+                    &actor,
+                    &order_id()?,
+                    &task_id,
+                    expected as u64,
+                    CompleteTaskRequest {
+                        summary: required_string(map, "summary")?,
+                        verification_code:
+                            opt_string(map, "verification_code")?.unwrap_or_default(),
+                        evidence_refs: string_list(map, "evidence_refs")?,
+                        note: opt_string(map, "note")?,
+                    },
+                    now,
+                ))
+            }
+            "task_artifact_write" => {
+                let task_id = required_string(map, "task_id")?;
+                let path = required_string(map, "path")?;
+                let expected = opt_i64(map, "expected_revision")?.ok_or_else(|| {
+                    invalid("`expected_revision` is required for task_artifact_write.".into())
+                })?;
+                if expected < 0 {
+                    return Err(invalid("`expected_revision` must not be negative.".into()));
+                }
+                order_result(self.orders.write_task_artifact(
+                    &actor,
+                    &order_id()?,
+                    &task_id,
+                    WriteArtifactRequest {
+                        path,
+                        content: required_string_or_empty(map, "content")?,
+                        expected_revision: expected as u64,
+                        summary: opt_string(map, "summary")?,
+                    },
+                    now,
+                ))
+            }
+            "evidence_compat_review" => {
+                let evidence_id = required_string(map, "evidence_id")?;
+                let compatible = opt_bool(map, "compatible")?.ok_or_else(|| {
+                    invalid("`compatible` is required for evidence_compat_review.".into())
+                })?;
+                let target = opt_i64(map, "target_assignment_revision")?;
+                if let Some(value) = target
+                    && value < 1
+                {
+                    return Err(invalid(
+                        "`target_assignment_revision` must be at least 1.".into(),
+                    ));
+                }
+                order_result(self.orders.review_evidence_compatibility(
+                    &actor,
+                    &order_id()?,
+                    ReviewEvidenceCompatibilityRequest {
+                        evidence_id,
+                        target_assignment_revision: target.map(|value| value as u32),
+                        compatible,
+                        rationale: required_string(map, "rationale")?,
+                        change_request_id: opt_string(map, "change_id")?,
+                    },
                     now,
                 ))
             }

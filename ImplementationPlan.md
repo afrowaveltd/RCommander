@@ -17058,7 +17058,25 @@ questions/blockers (`OrderIssue`) with resolution/closure history, concise hando
 `rc_order` and owner CLI operations, native Workplace document/issue UI, EN/CS/AR localization and
 export/restart coverage. Details and evidence are in
 [Docs/Orders-ORD2-2026-12-31.md](Docs/Orders-ORD2-2026-12-31.md) and `ImplementationStatus.md`.
-ORD.3, KIT.1–2 and CORE.UX remain planned only; no release was published as part of ORD.2.
+ORD.3, KIT.1–2 and CORE.UX remained planned only at ORD.2; no release was published as part of
+ORD.2.
+
+#### 2026-12-31 — ORD.3 implemented
+
+ORD.3 (collaborative interventions, change impact analysis and revision-aware execution) is
+implemented on the ORD.1/ORD.2 Order domain (session schema v16, additive dependency/delivery/
+provenance/compatibility tables and extended sealed change records): sequenced intervention events with durable per-participant
+delivery cursors distinct from acknowledgement, replay/catch-up/snapshot recovery, revocation-safe
+disclosure, complete change-request lifecycle with checkpoints/withdrawal/rejection/stale checks,
+completed-work-first deterministic impact analysis with typed preservation/adaptation/new-work
+classifications, task dependency fencing and enforced adaptation gate (tests first, compatibility/
+migration validation, revision-specific verification, failure/next-repair, justified empty set),
+sealed evidence provenance and explicit compatibility review, ORD.2 managed projections, native
+Workplace UI, owner CLI and MCP operations. The acceptance scenario uses an isolated
+simulated-backend fixture (SQLite plus simulated PostgreSQL), not a production PostgreSQL
+migration. Details and evidence are in [Docs/Orders-ORD3-2026-12-31.md](Docs/Orders-ORD3-2026-12-31.md)
+and `ImplementationStatus.md`. KIT.1–2 and CORE.UX remain planned only; no release was published
+as part of ORD.3.
 
 Owner direction (2026-12-30, planning only, no implementation required in ORD.1): explore
 long-term resident individuality without modifying underlying model weights, reproducible and

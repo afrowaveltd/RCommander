@@ -12,6 +12,7 @@
 
 mod artifacts;
 mod docs;
+mod interventions;
 mod issues;
 mod tasks;
 
@@ -35,6 +36,19 @@ pub use docs::{
     MAX_DOCUMENT_SECTION_BYTES, ORDER_DOCUMENT_SCHEMA_VERSION, OrderDocumentBlockView,
     OrderDocumentConflict, OrderDocumentExport, OrderDocumentRecord, OrderDocumentState,
     OrderDocumentSummary, OrderDocumentSyncOutcome, OrderDocumentView, OrderDocumentsSyncReport,
+};
+pub use interventions::{
+    AdaptationStatus, AddTaskDependencyRequest, ChangeLifecycleStage, CompleteTaskRequest,
+    ImpactClassification, ImpactNature, OrderAdaptation, OrderAdaptationCompatibility,
+    OrderAdaptationEvidence, OrderAdaptationFailure, OrderAdaptationImplementation,
+    OrderAdaptationTests, OrderAdaptationTransition, OrderBlockedTask, OrderEventDeliveryPage,
+    OrderEventDeliveryStatus, OrderEvidenceCompatibility, OrderEvidenceProvenance,
+    OrderImpactAnalysis, OrderImpactDependency, OrderImpactEstimate, OrderImpactItem,
+    OrderImpactReport, OrderParticipantDelivery, OrderRevisionEvidence, OrderTaskDependency,
+    RecordAdaptationCompatibilityRequest, RecordAdaptationFailureRequest,
+    RecordAdaptationImplementationRequest, RecordAdaptationTestsRequest,
+    RecordAdaptationVerificationRequest, ReviewEvidenceCompatibilityRequest, render_impact_report,
+    run_impact_analysis_for_change,
 };
 pub use issues::{
     AddIssueRequest, OrderIssue, OrderIssueKind, OrderIssueList, OrderIssueStatus,
@@ -508,6 +522,7 @@ pub enum ChangeRequestStatus {
     Requested,
     Accepted,
     Rejected,
+    Withdrawn,
 }
 
 impl ChangeRequestStatus {
@@ -516,6 +531,7 @@ impl ChangeRequestStatus {
             Self::Requested => "requested",
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
+            Self::Withdrawn => "withdrawn",
         }
     }
 }
@@ -545,6 +561,25 @@ pub struct OrderChangeRequest {
     pub assignment_revision: Option<u32>,
     pub created_at: i64,
     pub record_digest: String,
+    #[serde(
+        default,
+        skip_serializing_if = "ChangeLifecycleStage::is_requested_default"
+    )]
+    pub stage: ChangeLifecycleStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<OrderImpactAnalysis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptation: Option<OrderAdaptation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_tasks: Vec<OrderBlockedTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_note: Option<String>,
 }
 
 impl OrderChangeRequest {
@@ -634,6 +669,14 @@ pub struct OrderEventRecord {
     pub detail: serde_json::Value,
     pub created_at: i64,
     pub record_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_id: Option<String>,
 }
 
 impl OrderEventRecord {
@@ -665,6 +708,8 @@ pub struct OrderEventPage {
     pub next_cursor: i64,
     pub has_more: bool,
     pub acknowledged_seq: i64,
+    #[serde(default)]
+    pub delivered_seq: i64,
     pub content_trust: String,
 }
 
@@ -700,6 +745,12 @@ pub struct OrderDetail {
     pub latest_event_seq: i64,
     pub my_capabilities: Vec<OrderCapability>,
     pub owner_admin: bool,
+    #[serde(default)]
+    pub task_dependencies: Vec<OrderTaskDependency>,
+    #[serde(default)]
+    pub evidence_provenance: Vec<OrderEvidenceProvenance>,
+    #[serde(default)]
+    pub evidence_compatibilities: Vec<OrderEvidenceCompatibility>,
     pub content_trust: String,
 }
 
@@ -725,6 +776,14 @@ pub struct OrderExport {
     pub documents: Vec<OrderDocumentExport>,
     #[serde(default)]
     pub issues: Vec<OrderIssue>,
+    #[serde(default)]
+    pub task_dependencies: Vec<OrderTaskDependency>,
+    #[serde(default)]
+    pub evidence_provenance: Vec<OrderEvidenceProvenance>,
+    #[serde(default)]
+    pub evidence_compatibilities: Vec<OrderEvidenceCompatibility>,
+    #[serde(default)]
+    pub artifact_revisions: Vec<OrderArtifactRevision>,
     pub content_trust: String,
     pub excludes: Vec<String>,
 }
@@ -1144,6 +1203,9 @@ impl OrderService {
             decisions,
             change_requests,
             checkpoints,
+            task_dependencies,
+            evidence_provenance,
+            evidence_compatibilities,
             event_count,
             latest_event_seq,
         ) = self.with_read(|conn| {
@@ -1165,6 +1227,10 @@ impl OrderService {
             let decisions = load_decisions_conn(conn, order_id)?;
             let change_requests = load_change_requests_conn(conn, order_id)?;
             let checkpoints = load_checkpoints_conn(conn, order_id)?;
+            let task_dependencies = interventions::load_task_dependencies_conn(conn, order_id)?;
+            let evidence_provenance = interventions::load_evidence_provenance_conn(conn, order_id)?;
+            let evidence_compatibilities =
+                interventions::load_evidence_compatibilities_conn(conn, order_id)?;
             let event_count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM order_events WHERE order_id = ?1",
@@ -1196,6 +1262,9 @@ impl OrderService {
                 decisions,
                 change_requests,
                 checkpoints,
+                task_dependencies,
+                evidence_provenance,
+                evidence_compatibilities,
                 event_count.max(0) as usize,
                 latest_event_seq,
             ))
@@ -1228,6 +1297,9 @@ impl OrderService {
             decisions,
             change_requests,
             checkpoints,
+            task_dependencies,
+            evidence_provenance,
+            evidence_compatibilities,
             event_count,
             latest_event_seq,
             content_trust: ORDER_CONTENT_TRUST.to_string(),
@@ -1282,12 +1354,22 @@ impl OrderService {
                 .optional()
                 .map_err(map_sql_error)?
                 .unwrap_or(0);
+            let delivered_seq: i64 = conn
+                .query_row(
+                    "SELECT delivered_seq FROM order_event_deliveries WHERE order_id = ?1 AND principal_id = ?2",
+                    params![order_id, actor.principal_id()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sql_error)?
+                .unwrap_or(0);
             Ok(OrderEventPage {
                 order_id: order_id.to_string(),
                 events,
                 next_cursor,
                 has_more,
                 acknowledged_seq,
+                delivered_seq,
                 content_trust: ORDER_CONTENT_TRUST.to_string(),
             })
         })
@@ -1795,81 +1877,7 @@ impl OrderService {
         request: AssignmentChangeRequest,
         now: i64,
     ) -> Result<OrderChangeRequest, OrderError> {
-        validate_required("title", &request.title, MAX_ORDER_TITLE_CHARS * 4)?;
-        if request.title.chars().count() > MAX_ORDER_TITLE_CHARS {
-            return Err(invalid("Assignment title is too long."));
-        }
-        validate_text("description", &request.description, MAX_ORDER_TEXT_BYTES)?;
-        validate_required("assignment", &request.assignment, MAX_ORDER_TEXT_BYTES)?;
-        validate_required("reason", &request.reason, MAX_ORDER_SHORT_TEXT_BYTES)?;
-        if let Some(criteria) = &request.acceptance_criteria {
-            if criteria.len() > 32 {
-                return Err(invalid("At most 32 acceptance criteria are allowed."));
-            }
-            for criterion in criteria {
-                validate_required(
-                    "acceptance criterion",
-                    criterion,
-                    MAX_ORDER_SHORT_TEXT_BYTES,
-                )?;
-            }
-        }
-        let mut created = None;
-        self.with_write(|tx| {
-            let (order, _) =
-                self.authorize_tx(tx, actor, order_id, OrderCapability::RequestChange)?;
-            if order.state.is_terminal() {
-                return Err(OrderError::new(
-                    "order_invalid_transition",
-                    "A terminal order cannot accept a change request.",
-                ));
-            }
-            let mut change = OrderChangeRequest {
-                schema_version: ORDER_SCHEMA_VERSION,
-                id: new_id("ocreq"),
-                order_id: order_id.to_string(),
-                requested_by: actor.principal_id().to_string(),
-                title: request.title.trim().to_string(),
-                description: request.description.trim().to_string(),
-                assignment: request.assignment.clone(),
-                acceptance_criteria: request.acceptance_criteria.clone().unwrap_or_default(),
-                reason: request.reason.clone(),
-                base_revision: order.current_assignment_revision,
-                status: ChangeRequestStatus::Requested,
-                decided_by: None,
-                decided_at: None,
-                decision_note: None,
-                assignment_revision: None,
-                created_at: now,
-                record_digest: String::new(),
-            };
-            change.seal();
-            insert_change_request_tx(tx, &change)?;
-            append_event_tx(
-                tx,
-                &order,
-                actor,
-                "change_requested",
-                &bounded(
-                    &format!("Assignment change requested: {}", change.title),
-                    200,
-                ),
-                serde_json::json!({
-                    "change_request_id": change.id,
-                    "base_revision": change.base_revision,
-                    "title": change.title,
-                    "reason": change.reason,
-                }),
-                None,
-                None,
-                None,
-                now,
-            )?;
-            created = Some(change);
-            Ok(())
-        })?;
-        self.sync_documents_best_effort(actor, order_id, now);
-        Ok(created.expect("change request created"))
+        self.intervention_request_assignment_change(actor, order_id, request, now)
     }
 
     pub fn accept_assignment_change(
@@ -1880,93 +1888,13 @@ impl OrderService {
         expected_revision: Option<u64>,
         now: i64,
     ) -> Result<OrderDetail, OrderError> {
-        self.with_write(|tx| {
-            let (mut order, _) =
-                self.authorize_tx(tx, actor, order_id, OrderCapability::AssignmentChange)?;
-            if let Some(expected) = expected_revision
-                && expected != order.record_revision
-            {
-                return Err(order_conflict());
-            }
-            let Some(mut change) = load_change_request_tx(tx, order_id, change_id)? else {
-                return Err(OrderError::new(
-                    "order_change_request_not_found",
-                    "The assignment change request was not found.",
-                ));
-            };
-            if change.status != ChangeRequestStatus::Requested {
-                return Err(OrderError::new(
-                    "order_change_request_decided",
-                    "The assignment change request has already been decided.",
-                ));
-            }
-            if change.base_revision != order.current_assignment_revision {
-                return Err(OrderError::new(
-                    "order_change_request_stale",
-                    "The change request targets an older assignment revision.",
-                ));
-            }
-            let next_revision = order.current_assignment_revision.saturating_add(1);
-            let criteria = if change.acceptance_criteria.is_empty() {
-                load_revision_conn(tx, order_id, order.current_assignment_revision)?
-                    .acceptance_criteria
-            } else {
-                change.acceptance_criteria.clone()
-            };
-            let mut revision = OrderAssignmentRevision {
-                schema_version: ORDER_SCHEMA_VERSION,
-                order_id: order_id.to_string(),
-                revision: next_revision,
-                title: change.title.clone(),
-                description: change.description.clone(),
-                assignment: change.assignment.clone(),
-                acceptance_criteria: criteria,
-                created_by: change.requested_by.clone(),
-                change_request_id: Some(change.id.clone()),
-                created_at: now,
-                record_digest: String::new(),
-            };
-            revision.seal();
-            insert_revision_tx(tx, &revision)?;
-            change.status = ChangeRequestStatus::Accepted;
-            change.decided_by = Some(actor.principal_id().to_string());
-            change.decided_at = Some(now);
-            change.assignment_revision = Some(next_revision);
-            change.seal();
-            update_change_request_tx(tx, &change)?;
-            order.title = change.title.clone();
-            order.description = change.description.clone();
-            order.current_assignment_revision = next_revision;
-            order.updated_at = now;
-            order.record_revision = order.record_revision.saturating_add(1);
-            order.seal();
-            update_order_tx(tx, &order)?;
-            append_event_tx(
-                tx,
-                &order,
-                actor,
-                "assignment_revision",
-                &bounded(
-                    &format!("Assignment revision {next_revision}: {}", order.title),
-                    200,
-                ),
-                serde_json::json!({
-                    "assignment_revision": next_revision,
-                    "change_request_id": change.id,
-                    "title": order.title,
-                    "description": order.description,
-                    "assignment": change.assignment,
-                    "created_by": change.requested_by,
-                }),
-                None,
-                None,
-                None,
-                now,
-            )?;
-            Ok(())
-        })?;
-        self.sync_documents_best_effort(actor, order_id, now);
-        self.get_order(actor, order_id)
+        self.intervention_accept_assignment_change(
+            actor,
+            order_id,
+            change_id,
+            expected_revision,
+            now,
+        )
     }
 
     pub fn reject_assignment_change(
@@ -1977,54 +1905,7 @@ impl OrderService {
         note: Option<String>,
         now: i64,
     ) -> Result<OrderChangeRequest, OrderError> {
-        if let Some(note) = &note {
-            validate_text("rejection note", note, MAX_ORDER_SHORT_TEXT_BYTES)?;
-        }
-        let mut decided = None;
-        self.with_write(|tx| {
-            let (order, _) =
-                self.authorize_tx(tx, actor, order_id, OrderCapability::AssignmentChange)?;
-            let Some(mut change) = load_change_request_tx(tx, order_id, change_id)? else {
-                return Err(OrderError::new(
-                    "order_change_request_not_found",
-                    "The assignment change request was not found.",
-                ));
-            };
-            if change.status != ChangeRequestStatus::Requested {
-                return Err(OrderError::new(
-                    "order_change_request_decided",
-                    "The assignment change request has already been decided.",
-                ));
-            }
-            change.status = ChangeRequestStatus::Rejected;
-            change.decided_by = Some(actor.principal_id().to_string());
-            change.decided_at = Some(now);
-            change.decision_note = note.clone();
-            change.seal();
-            update_change_request_tx(tx, &change)?;
-            append_event_tx(
-                tx,
-                &order,
-                actor,
-                "change_rejected",
-                &bounded(
-                    &format!("Assignment change rejected: {}", change.title),
-                    200,
-                ),
-                serde_json::json!({
-                    "change_request_id": change.id,
-                    "note": note,
-                }),
-                None,
-                None,
-                None,
-                now,
-            )?;
-            decided = Some(change);
-            Ok(())
-        })?;
-        self.sync_documents_best_effort(actor, order_id, now);
-        Ok(decided.expect("change request decided"))
+        self.intervention_reject_assignment_change(actor, order_id, change_id, note, now)
     }
 
     // ------------------------------------------------------------------ checkpoints, handoff, takeover
@@ -2235,6 +2116,10 @@ impl OrderService {
         })?;
         let documents = self.export_documents(actor, order_id, now)?;
         let issues = self.list_issues(actor, order_id)?.issues;
+        let artifact_revisions = self.with_read(|conn| {
+            self.authorize_conn(conn, actor, order_id, OrderCapability::View)?;
+            interventions::load_artifact_revisions_conn(conn, order_id)
+        })?;
         let order = detail.order;
         Ok(OrderExport {
             schema_version: ORDER_SCHEMA_VERSION,
@@ -2255,6 +2140,10 @@ impl OrderService {
             events,
             documents,
             issues,
+            task_dependencies: detail.task_dependencies,
+            evidence_provenance: detail.evidence_provenance,
+            evidence_compatibilities: detail.evidence_compatibilities,
+            artifact_revisions,
             content_trust: ORDER_CONTENT_TRUST.to_string(),
             excludes: vec![
                 "personal residence, rooms and personal files".into(),
@@ -2842,6 +2731,18 @@ fn insert_checkpoint_tx(
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct OrderEventRefs<'a> {
+    pub task_id: Option<&'a str>,
+    pub artifact_id: Option<&'a str>,
+    pub artifact_revision: Option<u32>,
+    pub scope: Option<&'a str>,
+    pub change_request_id: Option<&'a str>,
+    pub document_key: Option<&'a str>,
+    pub issue_id: Option<&'a str>,
+    pub assignment_revision: Option<u32>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_event_tx(
     tx: &Transaction<'_>,
@@ -2855,6 +2756,75 @@ fn append_event_tx(
     artifact_revision: Option<u32>,
     now: i64,
 ) -> Result<OrderEventRecord, OrderError> {
+    append_event_refs_tx(
+        tx,
+        order,
+        actor,
+        kind,
+        summary,
+        detail,
+        OrderEventRefs {
+            task_id,
+            artifact_id,
+            artifact_revision,
+            ..OrderEventRefs::default()
+        },
+        now,
+    )
+}
+
+fn default_event_scope(kind: &str) -> &'static str {
+    match kind {
+        "comment_added" => "comment",
+        "decision_recorded" => "decision",
+        "order_created"
+        | "order_activated"
+        | "order_paused"
+        | "order_resumed"
+        | "order_completed"
+        | "order_cancelled"
+        | "technical_failure_recorded" => "lifecycle",
+        "participant_invited" | "participant_removed" => "participant",
+        "checkpoint_recorded" | "handoff_recorded" | "takeover_recorded" => "checkpoint",
+        _ if kind.starts_with("document_") => "document",
+        _ if kind.starts_with("question_")
+            || kind.starts_with("blocker_")
+            || kind.starts_with("issue_") =>
+        {
+            "issue"
+        }
+        _ if kind.starts_with("change_") => "change_request",
+        _ if kind.starts_with("adaptation_") => "adaptation",
+        _ if kind.starts_with("task_") => "task",
+        _ if kind.starts_with("artifact_") => "artifact",
+        _ => "order",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_event_refs_tx(
+    tx: &Transaction<'_>,
+    order: &OrderRecord,
+    actor: &OrderActor,
+    kind: &str,
+    summary: &str,
+    detail: serde_json::Value,
+    refs: OrderEventRefs<'_>,
+    now: i64,
+) -> Result<OrderEventRecord, OrderError> {
+    let detail_document_key = detail
+        .get("doc_key")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let detail_issue_id = detail
+        .get("issue_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let detail_change_request_id = detail
+        .get("change_request_id")
+        .or_else(|| detail.get("change_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
     let mut event = OrderEventRecord {
         seq: 0,
         schema_version: ORDER_SCHEMA_VERSION,
@@ -2863,21 +2833,34 @@ fn append_event_tx(
         kind: kind.to_string(),
         actor_kind: actor.kind_code().to_string(),
         actor_id: actor.principal_id().to_string(),
-        assignment_revision: order.current_assignment_revision,
-        task_id: task_id.map(str::to_string),
-        artifact_id: artifact_id.map(str::to_string),
-        artifact_revision,
+        assignment_revision: refs
+            .assignment_revision
+            .unwrap_or(order.current_assignment_revision),
+        task_id: refs.task_id.map(str::to_string),
+        artifact_id: refs.artifact_id.map(str::to_string),
+        artifact_revision: refs.artifact_revision,
         summary: bounded(summary, 240),
         detail,
         created_at: now,
         record_digest: String::new(),
+        scope: refs
+            .scope
+            .map(str::to_string)
+            .or_else(|| Some(default_event_scope(kind).to_string())),
+        change_request_id: refs
+            .change_request_id
+            .map(str::to_string)
+            .or(detail_change_request_id),
+        document_key: refs
+            .document_key
+            .map(str::to_string)
+            .or(detail_document_key),
+        issue_id: refs.issue_id.map(str::to_string).or(detail_issue_id),
     };
     event.seal();
     let json = serde_json::to_string(&event).map_err(|_| corrupt("serialize order event"))?;
     tx.execute(
-        "INSERT INTO order_events(id, order_id, kind, actor_kind, actor_id, \
-         assignment_revision, task_id, artifact_id, artifact_revision, created_at, \
-         record_digest, record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        "INSERT INTO order_events(id, order_id, kind, actor_kind, actor_id,          assignment_revision, task_id, artifact_id, artifact_revision, created_at,          record_digest, record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             event.id,
             event.order_id,
@@ -2902,5 +2885,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hash_bytes(bytes, Algorithm::Sha256)
 }
 
+#[cfg(test)]
+mod ord3_tests;
 #[cfg(test)]
 mod tests;

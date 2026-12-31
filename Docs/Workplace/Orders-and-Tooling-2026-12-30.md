@@ -1,9 +1,11 @@
-> **Update 31 December 2026 (ORD.2 implemented).** Standard versioned Order documents, managed
-> Markdown projections, conflict-safe editing, structured questions/blockers, handover brief and
-> export are implemented; see [Docs/Orders-ORD2-2026-12-31.md](../Orders-ORD2-2026-12-31.md).
-> ORD.1 remains validated; ORD.3, KIT.1–2 and CORE.UX below remain planned only. Orders are
-> workplace data and stay outside residential household packages; the future animated view is
-> not built (stable authorized event contract is prepared).
+> **Update 31 December 2026 (ORD.3 implemented).** Collaborative interventions, durable event
+> delivery cursors (separate from acknowledgement), completed-work-first impact analysis, safe
+> task fencing/adaptation gates, revision-specific evidence provenance/compatibility review and
+> impact/handoff projections are implemented; see
+> [Docs/Orders-ORD3-2026-12-31.md](../Orders-ORD3-2026-12-31.md). ORD.1 and ORD.2 remain
+> validated; KIT.1–2 and CORE.UX below remain planned only. Orders are workplace data and stay
+> outside residential household packages; the future animated view is not built (stable
+> authorized event contract is prepared).
 
 # Shared orders, change control and tools on demand
 
@@ -75,6 +77,15 @@ defect. **Acceptance** — Create both a software and a translation order, resta
 then edit, export and hand over each without duplicate documents or divergent revisions.
 
 ## ORD.3 — Every intervention is an order event
+
+**Implemented 31 December 2026.** The durable intervention/delivery contract, change request
+lifecycle and checkpoints, completed-work-first impact analysis, adaptation gate (tests before
+adaptation, compatibility/migration validation, revision-specific verification), evidence
+provenance/compatibility review, task dependency/fencing and ORD.2 document projections are
+implemented with UI, owner CLI and MCP operations. See
+[Docs/Orders-ORD3-2026-12-31.md](../Orders-ORD3-2026-12-31.md). The acceptance scenario uses an
+isolated simulated-backend fixture (SQLite plus simulated PostgreSQL), clearly distinguished
+from real backend integration; a production PostgreSQL migration is out of scope.
 
 Persist a sequenced event with order ID, event ID, authenticated author, scope, revision and
 references for every intervention, including comments. Deliver it to all authorized participants,

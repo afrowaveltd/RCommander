@@ -2965,49 +2965,7 @@ impl TaskStore for SqliteTaskStore {
     fn record_evidence(&self, evidence: &EvidenceReference) -> Result<(), TaskError> {
         validate_evidence(evidence)?;
         self.database
-            .write(|transaction| {
-                let task: Option<String> = transaction
-                    .query_row(
-                        "SELECT id FROM durable_tasks WHERE id = ?1",
-                        [&evidence.task_id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(map_sql_error)?;
-                if task.is_none() {
-                    return Err(StorageError::NotFound(evidence.task_id.clone()));
-                }
-                transaction
-                    .execute(
-                        "INSERT OR IGNORE INTO durable_task_evidence(id, task_id, attempt_id, kind, \
-                            created_at, record_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            evidence.id,
-                            evidence.task_id,
-                            evidence.attempt_id,
-                            evidence.kind,
-                            evidence.created_at,
-                            serde_json::to_string(evidence)
-                                .map_err(|e| StorageError::InvalidRecord(e.to_string()))?,
-                        ],
-                    )
-                    .map_err(map_sql_error)?;
-                append_activity(
-                    transaction,
-                    &TaskActivityEvent {
-                        id: 0,
-                        at: evidence.created_at,
-                        task_id: Some(evidence.task_id.clone()),
-                        attempt_id: evidence.attempt_id.clone(),
-                        agent_id: None,
-                        kind: "evidence_recorded".into(),
-                        confirmed: true,
-                        summary_code: "workplace.activity.evidence_recorded".into(),
-                        detail: bounded_text(&evidence.label, 200),
-                    },
-                )?;
-                Ok(())
-            })
+            .write(|transaction| record_evidence_in_tx(transaction, evidence))
             .map_err(|error: StorageError| match error {
                 StorageError::NotFound(id) => TaskError::NotFound(id),
                 other => TaskError::Storage(other),
@@ -4143,6 +4101,56 @@ fn validate_result(result: &ResultReference) -> Result<(), TaskError> {
             "result evidence references are bounded to 32".into(),
         ));
     }
+    Ok(())
+}
+
+/// Inserts durable task evidence and its activity row inside the caller's transaction so order
+/// provenance/events and the underlying task evidence commit or roll back atomically.
+pub(crate) fn record_evidence_in_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    evidence: &EvidenceReference,
+) -> Result<(), StorageError> {
+    validate_evidence(evidence).map_err(|error| StorageError::InvalidRecord(error.to_string()))?;
+    let task: Option<String> = transaction
+        .query_row(
+            "SELECT id FROM durable_tasks WHERE id = ?1",
+            [&evidence.task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    if task.is_none() {
+        return Err(StorageError::NotFound(evidence.task_id.clone()));
+    }
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO durable_task_evidence(id, task_id, attempt_id, kind, \
+                created_at, record_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                evidence.id,
+                evidence.task_id,
+                evidence.attempt_id,
+                evidence.kind,
+                evidence.created_at,
+                serde_json::to_string(evidence)
+                    .map_err(|e| StorageError::InvalidRecord(e.to_string()))?,
+            ],
+        )
+        .map_err(map_sql_error)?;
+    append_activity(
+        transaction,
+        &TaskActivityEvent {
+            id: 0,
+            at: evidence.created_at,
+            task_id: Some(evidence.task_id.clone()),
+            attempt_id: evidence.attempt_id.clone(),
+            agent_id: None,
+            kind: "evidence_recorded".into(),
+            confirmed: true,
+            summary_code: "workplace.activity.evidence_recorded".into(),
+            detail: bounded_text(&evidence.label, 200),
+        },
+    )?;
     Ok(())
 }
 

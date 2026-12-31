@@ -4,6 +4,10 @@ use super::*;
 use rc_core::diff::{DiffLine, diff_lines};
 use std::io::Write as _;
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrderArtifactRecord {
@@ -19,6 +23,8 @@ pub struct OrderArtifactRecord {
     pub updated_at: i64,
     pub record_revision: u64,
     pub record_digest: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub last_assignment_revision: u32,
 }
 
 impl OrderArtifactRecord {
@@ -46,6 +52,12 @@ pub struct OrderArtifactRevision {
     pub summary: Option<String>,
     pub created_at: i64,
     pub record_digest: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub assignment_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub origin_assignment_revision: u32,
 }
 
 impl OrderArtifactRevision {
@@ -92,6 +104,8 @@ pub struct OrderArtifactContent {
     pub author_id: String,
     pub created_at: i64,
     pub summary: Option<String>,
+    #[serde(default)]
+    pub assignment_revision: u32,
     pub content_trust: String,
 }
 
@@ -629,7 +643,8 @@ impl OrderService {
             size_bytes: revision_record.size_bytes,
             author_id: revision_record.author_id,
             created_at: revision_record.created_at,
-            summary: revision_record.summary,
+            summary: revision_record.summary.clone(),
+            assignment_revision: revision_record.assignment_revision,
             content_trust: ORDER_CONTENT_TRUST.to_string(),
         })
     }
@@ -647,6 +662,7 @@ impl OrderService {
     /// Shared drawer write used by both ordinary artifacts (active orders only) and standard
     /// Order documents, which may be initialized while the order is still being created and edited
     /// while paused. Capability checks, optimistic revisions, object storage and events are identical.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_artifact_inner(
         &self,
         actor: &OrderActor,
@@ -655,6 +671,28 @@ impl OrderService {
         now: i64,
         require_active: bool,
         emit_artifact_event: bool,
+    ) -> Result<OrderArtifactWriteReceipt, OrderError> {
+        self.write_artifact_inner_with_provenance(
+            actor,
+            order_id,
+            request,
+            now,
+            require_active,
+            emit_artifact_event,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_artifact_inner_with_provenance(
+        &self,
+        actor: &OrderActor,
+        order_id: &str,
+        request: WriteArtifactRequest,
+        now: i64,
+        require_active: bool,
+        emit_artifact_event: bool,
+        task_provenance: Option<(&str, u32)>,
     ) -> Result<OrderArtifactWriteReceipt, OrderError> {
         let path = validate_relative_path(&request.path)?;
         validate_text(
@@ -781,6 +819,7 @@ impl OrderService {
                     artifact.current_sha256 = sha.clone();
                     artifact.size_bytes = size;
                     artifact.updated_at = now;
+                    artifact.last_assignment_revision = order.current_assignment_revision;
                     artifact.record_revision = artifact.record_revision.saturating_add(1);
                     artifact.seal();
                     update_artifact_tx(tx, &artifact)?;
@@ -800,6 +839,7 @@ impl OrderService {
                         updated_at: now,
                         record_revision: 1,
                         record_digest: String::new(),
+                        last_assignment_revision: order.current_assignment_revision,
                     };
                     artifact.seal();
                     insert_artifact_tx(tx, &artifact)?;
@@ -819,6 +859,11 @@ impl OrderService {
                 summary: request.summary.clone(),
                 created_at: now,
                 record_digest: String::new(),
+                assignment_revision: order.current_assignment_revision,
+                origin_task_id: task_provenance.map(|(task_id, _)| task_id.to_string()),
+                origin_assignment_revision: task_provenance
+                    .map(|(_, revision)| revision)
+                    .unwrap_or(order.current_assignment_revision),
             };
             revision.seal();
             insert_artifact_revision_tx(tx, &revision)?;
@@ -828,7 +873,7 @@ impl OrderService {
                 "artifact_updated"
             };
             if emit_artifact_event {
-                append_event_tx(
+                append_event_refs_tx(
                     tx,
                     &order,
                     actor,
@@ -848,10 +893,18 @@ impl OrderService {
                         "added_lines": diff.added,
                         "removed_lines": diff.removed,
                         "diff_preview": preview,
+                        "assignment_revision": revision.assignment_revision,
+                        "origin_task_id": revision.origin_task_id,
+                        "origin_assignment_revision": revision.origin_assignment_revision,
                     }),
-                    None,
-                    Some(&now_artifact.id),
-                    Some(revision.revision),
+                    OrderEventRefs {
+                        task_id: revision.origin_task_id.as_deref(),
+                        artifact_id: Some(&now_artifact.id),
+                        artifact_revision: Some(revision.revision),
+                        scope: Some("artifact"),
+                        assignment_revision: Some(revision.origin_assignment_revision),
+                        ..OrderEventRefs::default()
+                    },
                     now,
                 )?;
             }
@@ -1129,7 +1182,7 @@ impl OrderService {
                 ],
             )
             .map_err(map_sql_error)?;
-            append_event_tx(
+            append_event_refs_tx(
                 tx,
                 &order,
                 actor,
@@ -1142,10 +1195,15 @@ impl OrderService {
                     "path": artifact_ref.as_ref().map(|r| r.1.clone()),
                     "line": comment.line,
                     "column": comment.column,
+                    "replans_order": false,
+                    "automatic_inference": false,
                 }),
-                None,
-                comment.artifact_id.as_deref(),
-                comment.artifact_revision,
+                OrderEventRefs {
+                    artifact_id: comment.artifact_id.as_deref(),
+                    artifact_revision: comment.artifact_revision,
+                    scope: Some("comment"),
+                    ..OrderEventRefs::default()
+                },
                 now,
             )?;
             created = Some((order, comment));
@@ -1255,6 +1313,29 @@ impl OrderService {
         self.sync_documents_best_effort(actor, order_id, now);
         Ok(created.expect("decision created"))
     }
+}
+
+pub(crate) fn load_artifact_revisions_conn(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+) -> Result<Vec<OrderArtifactRevision>, OrderError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT record_json FROM order_artifact_revisions WHERE order_id = ?1 \
+             ORDER BY path ASC, revision ASC",
+        )
+        .map_err(map_sql_error)?;
+    let rows = statement
+        .query_map([order_id], |row| row.get::<_, String>(0))
+        .map_err(map_sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sql_error)?;
+    rows.into_iter()
+        .map(|json| {
+            serde_json::from_str::<OrderArtifactRevision>(&json)
+                .map_err(|_| corrupt("parse artifact revision"))
+        })
+        .collect()
 }
 
 fn insert_artifact_tx(

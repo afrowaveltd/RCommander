@@ -49,12 +49,16 @@ pub struct RecordTaskEvidenceRequest {
 pub struct OrderEvidenceReceipt {
     pub evidence: EvidenceReference,
     pub order_id: String,
+    /// Originating task assignment revision (provenance). Never silently becomes the active
+    /// revision merely because the active revision changed before evidence arrived.
     pub assignment_revision: u32,
+    pub origin_assignment_revision: u32,
+    pub received_assignment_revision: u32,
     pub content_trust: String,
 }
 
 impl OrderService {
-    fn load_order_task_view(
+    pub(super) fn load_order_task_view(
         &self,
         actor: &OrderActor,
         order_id: &str,
@@ -190,14 +194,6 @@ impl OrderService {
                 .map_err(OrderError::from)?;
         }
         let task_id = task.id.clone();
-        let link = OrderTaskLink {
-            order_id: order_id.to_string(),
-            task_id: task_id.clone(),
-            assignment_revision: order.current_assignment_revision,
-            relation: relation.to_string(),
-            created_by: actor.principal_id().to_string(),
-            created_at: now,
-        };
         let record_result = self.with_write(|tx| {
             let (latest_order, _) =
                 self.authorize_tx(tx, actor, order_id, OrderCapability::ManageTasks)?;
@@ -207,6 +203,16 @@ impl OrderService {
                     "Tasks can be submitted only while the order is active.",
                 ));
             }
+            // Bind the task to the assignment revision present at the commit boundary, not a
+            // revision read before the task row was prepared.
+            let link = OrderTaskLink {
+                order_id: order_id.to_string(),
+                task_id: task_id.clone(),
+                assignment_revision: latest_order.current_assignment_revision,
+                relation: relation.to_string(),
+                created_by: actor.principal_id().to_string(),
+                created_at: now,
+            };
             tx.execute(
                 "INSERT INTO order_tasks(order_id, task_id, assignment_revision, relation, \
                  created_by, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
@@ -220,7 +226,7 @@ impl OrderService {
                 ],
             )
             .map_err(map_sql_error)?;
-            append_event_tx(
+            append_event_refs_tx(
                 tx,
                 &latest_order,
                 actor,
@@ -234,10 +240,14 @@ impl OrderService {
                     "responsible_worker_id": responsible,
                     "relation": relation,
                     "assignment_revision": latest_order.current_assignment_revision,
+                    "origin_assignment_revision": latest_order.current_assignment_revision,
                 }),
-                Some(&task.id),
-                None,
-                None,
+                OrderEventRefs {
+                    task_id: Some(&task.id),
+                    scope: Some("task"),
+                    assignment_revision: Some(latest_order.current_assignment_revision),
+                    ..OrderEventRefs::default()
+                },
                 now,
             )?;
             Ok(())
@@ -289,7 +299,7 @@ impl OrderService {
         if let Some(note) = &note {
             validate_text("transition note", note, MAX_ORDER_SHORT_TEXT_BYTES)?;
         }
-        let (order, _) = self.with_read(|conn| {
+        self.with_read(|conn| {
             let (order, _) =
                 self.authorize_conn(conn, actor, order_id, OrderCapability::ManageTasks)?;
             if order.state != OrderState::Active {
@@ -298,13 +308,25 @@ impl OrderService {
                     "Task transitions require an active order.",
                 ));
             }
-            if load_task_link_conn(conn, order_id, task_id)?.is_none() {
+            let Some(link) = load_task_link_conn(conn, order_id, task_id)? else {
                 return Err(OrderError::new(
                     "order_task_not_found",
                     "The task does not belong to this order.",
                 ));
+            };
+            if let Some(change_id) =
+                interventions::task_blocked_by_change_conn(conn, order_id, task_id)?
+                && next != TaskState::Cancelled
+            {
+                return Err(OrderError::new(
+                    "order_task_blocked_pending_adaptation",
+                    format!(
+                        "Task `{}` (assignment r{}) is blocked pending adaptation/verification of change request `{}`; only cancellation is allowed until verification completes.",
+                        task_id, link.assignment_revision, change_id
+                    ),
+                ));
             }
-            Ok((order, ()))
+            Ok(())
         })?;
         let task = self
             .store
@@ -313,7 +335,13 @@ impl OrderService {
         self.with_write(|tx| {
             let (latest_order, _) =
                 self.authorize_tx(tx, actor, order_id, OrderCapability::ManageTasks)?;
-            append_event_tx(
+            let link = load_task_link_tx(tx, order_id, task_id)?.ok_or_else(|| {
+                OrderError::new(
+                    "order_task_not_found",
+                    "The task does not belong to this order.",
+                )
+            })?;
+            append_event_refs_tx(
                 tx,
                 &latest_order,
                 actor,
@@ -329,15 +357,19 @@ impl OrderService {
                     "task_revision": task.record_revision,
                     "note": note,
                     "technical_failure": next == TaskState::Failed,
+                    "origin_assignment_revision": link.assignment_revision,
+                    "active_assignment_revision": latest_order.current_assignment_revision,
                 }),
-                Some(task_id),
-                None,
-                None,
+                OrderEventRefs {
+                    task_id: Some(task_id),
+                    scope: Some("task"),
+                    assignment_revision: Some(link.assignment_revision),
+                    ..OrderEventRefs::default()
+                },
                 now,
             )?;
             Ok(())
         })?;
-        let _ = order;
         self.sync_documents_best_effort(actor, order_id, now);
         self.load_order_task_view(actor, order_id, task_id)
     }
@@ -367,7 +399,7 @@ impl OrderService {
         if let Some(digest) = &request.digest {
             validate_text("evidence digest", digest, 160)?;
         }
-        let assignment_revision = self.with_read(|conn| {
+        self.with_read(|conn| {
             let (order, _) =
                 self.authorize_conn(conn, actor, order_id, OrderCapability::ManageTasks)?;
             if order.state != OrderState::Active {
@@ -382,7 +414,17 @@ impl OrderService {
                     "The task does not belong to this order.",
                 ));
             }
-            Ok(order.current_assignment_revision)
+            if let Some(change_id) =
+                interventions::task_blocked_by_change_conn(conn, order_id, task_id)?
+            {
+                return Err(OrderError::new(
+                    "order_task_blocked_pending_adaptation",
+                    format!(
+                        "Task `{task_id}` is blocked pending adaptation/verification of change request `{change_id}`; partial results already recorded are preserved, but new evidence cannot be published as current until verification completes."
+                    ),
+                ));
+            }
+            Ok(())
         })?;
         let evidence = EvidenceReference {
             id: format!("evd:{}", rc_core::random::random_hex(12)),
@@ -396,13 +438,52 @@ impl OrderService {
             summary: request.summary.clone(),
             created_at: now,
         };
-        self.store
-            .record_evidence(&evidence)
-            .map_err(OrderError::from)?;
+        let mut provenance = None;
         self.with_write(|tx| {
             let (latest_order, _) =
                 self.authorize_tx(tx, actor, order_id, OrderCapability::ManageTasks)?;
-            append_event_tx(
+            if latest_order.state != OrderState::Active {
+                return Err(OrderError::new(
+                    "order_not_active",
+                    "Task evidence requires an active order.",
+                ));
+            }
+            let link = load_task_link_tx(tx, order_id, task_id)?.ok_or_else(|| {
+                OrderError::new(
+                    "order_task_not_found",
+                    "The task does not belong to this order.",
+                )
+            })?;
+            if let Some(change_id) =
+                interventions::task_blocked_by_change_tx(tx, order_id, task_id)?
+            {
+                return Err(OrderError::new(
+                    "order_task_blocked_pending_adaptation",
+                    format!(
+                        "Task `{task_id}` is blocked pending adaptation/verification of change request `{change_id}`."
+                    ),
+                ));
+            }
+            crate::durable_tasks::record_evidence_in_tx(tx, &evidence)
+                .map_err(OrderError::from)?;
+            let origin = link.assignment_revision;
+            let received = latest_order.current_assignment_revision;
+            let mut record = OrderEvidenceProvenance {
+                schema_version: ORDER_SCHEMA_VERSION,
+                evidence_id: evidence.id.clone(),
+                order_id: order_id.to_string(),
+                task_id: task_id.to_string(),
+                origin_assignment_revision: origin,
+                received_assignment_revision: received,
+                recorded_by: actor.principal_id().to_string(),
+                recorded_at: now,
+                kind: evidence.kind.clone(),
+                label: evidence.label.clone(),
+                record_digest: String::new(),
+            };
+            record.seal();
+            interventions::insert_evidence_provenance_tx(tx, &record)?;
+            append_event_refs_tx(
                 tx,
                 &latest_order,
                 actor,
@@ -417,25 +498,36 @@ impl OrderService {
                     "location_ref": evidence.location_ref,
                     "digest": evidence.digest,
                     "size_bytes": evidence.size_bytes,
+                    "origin_assignment_revision": origin,
+                    "received_assignment_revision": received,
+                    "active_assignment_revision": received,
+                    "requires_compatibility_review": origin != received,
                 }),
-                Some(task_id),
-                None,
-                None,
+                OrderEventRefs {
+                    task_id: Some(task_id),
+                    scope: Some("evidence"),
+                    assignment_revision: Some(origin),
+                    ..OrderEventRefs::default()
+                },
                 now,
             )?;
+            provenance = Some((origin, received));
             Ok(())
         })?;
         self.sync_documents_best_effort(actor, order_id, now);
+        let (origin, received) = provenance.expect("evidence provenance committed");
         Ok(OrderEvidenceReceipt {
             evidence,
             order_id: order_id.to_string(),
-            assignment_revision,
+            assignment_revision: origin,
+            origin_assignment_revision: origin,
+            received_assignment_revision: received,
             content_trust: ORDER_CONTENT_TRUST.to_string(),
         })
     }
 }
 
-fn load_task_link_conn(
+pub(super) fn load_task_link_conn(
     conn: &rusqlite::Connection,
     order_id: &str,
     task_id: &str,
