@@ -94,8 +94,13 @@ impl Model {
         rc_runtime::toolkits::ToolkitProviderContext,
     )> {
         let store = self.durable_task_store.clone()?;
-        let service = ToolkitService::new(store, self.toolkit_catalogue());
         let context = self.toolkit_context();
+        // Avoid building the full catalogue on every ordinary chat round when this principal has
+        // no toolkit state at all (the common case for sessions that never prepared one).
+        if !rc_runtime::toolkits::has_any_toolkit_state(&store, &context.scope).unwrap_or(false) {
+            return None;
+        }
+        let service = ToolkitService::new(store, self.toolkit_catalogue());
         let view = service.current_view(&context, unix_now()).ok().flatten()?;
         let provider = service.render_provider_context(
             &view,

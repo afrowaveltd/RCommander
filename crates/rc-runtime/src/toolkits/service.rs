@@ -744,6 +744,27 @@ impl std::fmt::Debug for ToolkitService {
     }
 }
 
+/// Cheap probe used by production chat assembly before constructing a full toolkit catalogue.
+/// Returns false when this principal/profile has no toolkit state at all.
+pub fn has_any_toolkit_state(
+    store: &SqliteTaskStore,
+    scope: &ToolkitScope,
+) -> Result<bool, ToolkitError> {
+    scope.validate()?;
+    let exists: i64 = store
+        .database()
+        .read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM toolkit_states WHERE profile_id = ?1 AND principal_id = ?2)",
+                params![scope.profile_id, scope.principal_id],
+                |row| row.get(0),
+            )
+            .map_err(map_sql_error)
+        })
+        .map_err(ToolkitError::from)?;
+    Ok(exists != 0)
+}
+
 impl ToolkitService {
     pub fn new(store: SqliteTaskStore, catalogue: ToolkitCatalogue) -> Self {
         ToolkitService {

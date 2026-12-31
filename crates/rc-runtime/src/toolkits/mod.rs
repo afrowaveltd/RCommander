@@ -25,7 +25,7 @@ pub use service::{
     ToolkitMetricsView, ToolkitMissing, ToolkitOperationResult, ToolkitPresetView,
     ToolkitProviderContext, ToolkitRecommendationState, ToolkitRecommendationTool,
     ToolkitRecommendationView, ToolkitScope, ToolkitService, ToolkitTaskOperation,
-    ToolkitTaskRequest, ToolkitToolView, ToolkitView,
+    ToolkitTaskRequest, ToolkitToolView, ToolkitView, has_any_toolkit_state,
 };
 
 /// Stable toolkit schema version.
