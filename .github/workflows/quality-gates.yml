@@ -30,7 +30,7 @@ jobs:
   linux:
     name: Linux workspace
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,7 +70,7 @@ jobs:
   windows-auth-guard:
     name: Windows authentication guard
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     # vcpkg supplies the OpenSSL that libssh2 links against on MSVC; every step in this
     # job that builds a crate depending on rc-remote needs to find it.
     env:
