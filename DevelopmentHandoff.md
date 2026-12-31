@@ -55,13 +55,13 @@ passed / 0 failed / 45 ignored (before one final localization parity test additi
 `cargo test --locked --offline --workspace --all-targets --no-fail-fast` 85 suites / 4 917 passed /
 0 failed / 45 ignored on final tree including that test; focused `toolkits::tests` 6/6,
 `toolkit_cli` 1/1, `i18n_keys` 6/6, `external_sessions` 13/13, `external_sessions_mcp` 13/13;
-GNU cross-check exit 0 (133 s, cross-check only); release build exit 0 (414 s, Cargo 6m53s); locale trees byte-identical.
+GNU cross-check exit 0 (full cold 133 s; final tree incremental 13 s; cross-check only); release build exit 0 on final tree (361 s, Cargo 6m01s); locale trees byte-identical.
 Benchmark measured deterministic baseline (held-out 13 intents; actual+developer 68 / synthetic 100
 / synthetic 1 000): Top-1 0.889, Top-3/Top-5 1.000, abstention 1.000, incorrect recs 0, missed 0,
 inference 0, cache reusable, activity-switch/parallel-Order isolation true; context 56 819 B /
 14 205 est. tokens full vs 1 627 B / 407 est. tokens provider fragment (68 entries) and 460 308 B /
 115 077 est. tokens full vs 1 628 B / 407 provider (1 000 synthetic); Laya/Tev1 unavailable and
-not measured, no downloads. Hosted CI pending PR creation/verification and recorded in the documentation record commit. ORD.3 documentation CI run
+not measured, no downloads. Hosted CI: first PR #107 Linux clippy failed on `clippy::needless_bool` (`is_no_action_text`, clippy 1.101 vs local 1.99); fixed by returning the boolean expression directly, local focused tests/clippy/GNU/release revalidated, new hosted run pending; recorded in the documentation record commit. ORD.3 documentation CI run
 `52978247531` on `28433258` recorded success.
 
 **Known risks/limitations.** No Laya/Tev1/paid inference measurements; deterministic parser asks

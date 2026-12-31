@@ -3839,7 +3839,7 @@ fn is_read_only_text(lower: &str) -> bool {
 
 fn is_no_action_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("only discussing")
+    lower.contains("only discussing")
         || lower.contains("just discussing")
         || lower.contains("do not prepare anything")
         || lower.contains("don't prepare anything")
@@ -3847,10 +3847,6 @@ fn is_no_action_text(text: &str) -> bool {
         || lower.contains("don't prepare")
         || lower.contains("no tools needed")
         || lower.contains("nothing needed")
-    {
-        return true;
-    }
-    false
 }
 
 /// Deterministic negation detection. A negative clause can name families ("do not give me

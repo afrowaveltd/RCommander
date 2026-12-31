@@ -22795,9 +22795,13 @@ private profile was accessed).
   --no-fail-fast` **85 suites / 4 917 passed / 0 failed / 45 ignored** on the final tree
   (includes all new tests); focused `toolkits::tests` 6/6, `toolkit_cli` 1/1, `i18n_keys` 6/6,
   `external_sessions` 13/13, `external_sessions_mcp` 13/13. GNU cross-check (`cargo check --locked --offline --workspace --all-targets --target x86_64-pc-windows-gnu`)
-  exit 0 in 133 s (cross-check only; no GNU link/runtime test). Release build (`cargo build --locked
-  --offline --workspace --release`) exit 0 in 414 s (Cargo 6m53s). Hosted CI: pending PR creation/
-  verification; recorded in the documentation record commit after checks pass.
+  exit 0 (full cold 133 s; final tree incremental 13 s after a clippy-only boolean simplification;
+  cross-check only, no GNU link/runtime test). Release build (`cargo build --locked --offline
+  --workspace --release`) exit 0 on the final tree in 361 s (Cargo 6m01s; earlier full build 414 s).
+  Linux hosted CI initially failed `clippy::needless_bool` in `is_no_action_text` (clippy 1.101,
+  absent locally); fixed by returning the boolean expression directly and revalidated locally.
+  Hosted CI: new run on the fixed PR revision pending; recorded in the documentation record
+  commit after checks pass.
 - Docs: new `Docs/Toolkits-KIT1-2026-12-31.md`; updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`,
