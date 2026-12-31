@@ -1151,14 +1151,22 @@ impl<H: FileManagerHost> McpServer<H> {
     // ---------------------------------------------------------------- catalogue
 
     fn catalogue(&self) -> Vec<ToolDescriptor> {
-        let panel = || {
-            json!({
-                "type": "string",
-                "enum": ["left", "right"],
-                "description": "Which panel to use. Omit to use the active (focused) panel.",
-            })
-        };
-        let mut tools = vec![
+        catalogue_descriptors(self.supports_set_language(), self.supports_git())
+    }
+}
+
+/// The file-manager MCP catalogue without a live host. Used by toolkit discovery so the
+/// separation between this transport and external-collaboration tools stays explicit; names and
+/// schemas match [`McpServer::tools`] for a host with the same optional capabilities.
+pub fn catalogue_descriptors(supports_language: bool, supports_git: bool) -> Vec<ToolDescriptor> {
+    let panel = || {
+        json!({
+            "type": "string",
+            "enum": ["left", "right"],
+            "description": "Which panel to use. Omit to use the active (focused) panel.",
+        })
+    };
+    let mut tools = vec![
             ToolDescriptor {
                 name: "list_directory".to_string(),
                 title: "List a directory".to_string(),
@@ -1590,8 +1598,8 @@ impl<H: FileManagerHost> McpServer<H> {
             },
         ];
 
-        if self.supports_set_language() {
-            tools.push(ToolDescriptor {
+    if supports_language {
+        tools.push(ToolDescriptor {
                 name: "set_language".to_string(),
                 title: "Switch the interface language".to_string(),
                 description: "Switch the user interface to another installed language pack. Only call \
@@ -1611,122 +1619,121 @@ impl<H: FileManagerHost> McpServer<H> {
                 destructive: false,
                 requires_confirmation: false,
             });
-        }
+    }
 
-        if self.supports_git() {
-            let repo = json!({
-                "type": "string",
-                "description": "Path inside the repository (any directory of the working tree).",
-            });
-            let files = json!({
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Paths relative to the repository root. Omit to use everything \
-                                already staged.",
-            });
-            for (name, title, description, schema, destructive) in [
-                (
-                    "git_status",
-                    "Git status",
-                    "List the changed files of a repository: two-letter status codes, state and \
+    if supports_git {
+        let repo = json!({
+            "type": "string",
+            "description": "Path inside the repository (any directory of the working tree).",
+        });
+        let files = json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Paths relative to the repository root. Omit to use everything \
+                            already staged.",
+        });
+        for (name, title, description, schema, destructive) in [
+            (
+                "git_status",
+                "Git status",
+                "List the changed files of a repository: two-letter status codes, state and \
                      path. This is a read-only look at the working tree.",
-                    json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
-                    false,
-                ),
-                (
-                    "git_log",
-                    "Git log",
-                    "Show the most recent commits (short id, summary, author).",
-                    json!({ "type": "object", "properties": {
+                json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
+                false,
+            ),
+            (
+                "git_log",
+                "Git log",
+                "Show the most recent commits (short id, summary, author).",
+                json!({ "type": "object", "properties": {
                         "repo": repo,
                         "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     }, "required": ["repo"] }),
-                    false,
-                ),
-                (
-                    "git_branches",
-                    "Git branches",
-                    "List the local branches and report which one is checked out.",
-                    json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
-                    false,
-                ),
-                (
-                    "git_stage",
-                    "Stage files",
-                    "Put files into the Git index (they become part of the next commit). Requires \
+                false,
+            ),
+            (
+                "git_branches",
+                "Git branches",
+                "List the local branches and report which one is checked out.",
+                json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
+                false,
+            ),
+            (
+                "git_stage",
+                "Stage files",
+                "Put files into the Git index (they become part of the next commit). Requires \
                      the user's permission; a refusal is reported, never worked around.",
-                    json!({ "type": "object", "properties": {
+                json!({ "type": "object", "properties": {
                         "repo": repo,
                         "files": { "type": "array", "items": { "type": "string" } },
                     }, "required": ["repo", "files"] }),
-                    true,
-                ),
-                (
-                    "git_commit",
-                    "Commit",
-                    "Stage the given files (when any are given) and create a commit with the \
+                true,
+            ),
+            (
+                "git_commit",
+                "Commit",
+                "Stage the given files (when any are given) and create a commit with the \
                      message. This changes the repository history and needs the user's approval.",
-                    json!({ "type": "object", "properties": {
+                json!({ "type": "object", "properties": {
                         "repo": repo,
                         "message": { "type": "string", "description": "Commit message." },
                         "files": files,
                     }, "required": ["repo", "message"] }),
-                    true,
-                ),
-                (
-                    "git_checkout",
-                    "Switch branch",
-                    "Check out another local branch of the repository.",
-                    json!({ "type": "object", "properties": {
+                true,
+            ),
+            (
+                "git_checkout",
+                "Switch branch",
+                "Check out another local branch of the repository.",
+                json!({ "type": "object", "properties": {
                         "repo": repo,
                         "branch": { "type": "string" },
                     }, "required": ["repo", "branch"] }),
-                    true,
-                ),
-                (
-                    "git_pull",
-                    "Pull",
-                    "Fetch the remote and fast-forward the current branch. Divergence and a dirty \
+                true,
+            ),
+            (
+                "git_pull",
+                "Pull",
+                "Fetch the remote and fast-forward the current branch. Divergence and a dirty \
                      working tree are reported instead of merged.",
-                    json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
-                    true,
-                ),
-                (
-                    "git_push",
-                    "Push",
-                    "Push the current branch to its upstream. This publishes to another machine \
+                json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
+                true,
+            ),
+            (
+                "git_push",
+                "Push",
+                "Push the current branch to its upstream. This publishes to another machine \
                      and needs an explicit approval.",
-                    json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
-                    true,
-                ),
-            ] {
-                tools.push(ToolDescriptor {
-                    name: name.to_string(),
-                    title: title.to_string(),
-                    description: description.to_string(),
-                    input_schema: schema,
-                    destructive,
-                    requires_confirmation: destructive,
-                });
-            }
+                json!({ "type": "object", "properties": { "repo": repo }, "required": ["repo"] }),
+                true,
+            ),
+        ] {
+            tools.push(ToolDescriptor {
+                name: name.to_string(),
+                title: title.to_string(),
+                description: description.to_string(),
+                input_schema: schema,
+                destructive,
+                requires_confirmation: destructive,
+            });
         }
-
-        tools.push(ToolDescriptor {
-            name: "get_view_mode".to_string(),
-            title: "Get the panel view mode".to_string(),
-            description: "Report how a panel currently renders its entries (`brief`, `full`, \
-                          `thumbnails`, …) plus its entry and selection counts."
-                .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "panel": panel() },
-            }),
-            destructive: false,
-            requires_confirmation: false,
-        });
-
-        tools
     }
+
+    tools.push(ToolDescriptor {
+        name: "get_view_mode".to_string(),
+        title: "Get the panel view mode".to_string(),
+        description: "Report how a panel currently renders its entries (`brief`, `full`, \
+                          `thumbnails`, …) plus its entry and selection counts."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "panel": panel() },
+        }),
+        destructive: false,
+        requires_confirmation: false,
+    });
+
+    tools
 }
 
 /// Default number of entries `list_directory` renders.

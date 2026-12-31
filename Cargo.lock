@@ -3653,6 +3653,7 @@ dependencies = [
  "base64",
  "image",
  "png",
+ "rc-agent",
  "rc-core",
  "rc-llm",
  "rc-network",

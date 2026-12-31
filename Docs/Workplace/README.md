@@ -1,3 +1,5 @@
+> **Milestone KIT.1 (31 December 2026): activity toolkits implemented.** The Workplace now exposes a native Activity toolkit window (current activity/revision, available and requested tools, recommendations, pins, unavailable/unauthorized capabilities, permission requirements, pending toolkit tasks, presets, feedback metrics, inspect/search/describe/prepare/add/return/pin/unpin/reset actions) with EN/CS/AR labels, backed by the shared deterministic toolkit service and ordinary durable Tasks. See [Docs/Toolkits-KIT1-2026-12-31.md](../Toolkits-KIT1-2026-12-31.md).
+>
 > **Milestone ORD.3 (31 December 2026): collaborative interventions, impact analysis and revision-aware execution implemented.** The Workplace Orders section now exposes assignment-change proposals, impact reports, adaptation gates, revision-specific evidence compatibility, task dependencies and distinct event delivery/acknowledgement cursors, with equivalent owner CLI and MCP operations. See [Docs/Orders-ORD3-2026-12-31.md](../Orders-ORD3-2026-12-31.md).
 >
 > **Milestone ORD.2 (31 December 2026): standard Order documents and templates implemented.** The

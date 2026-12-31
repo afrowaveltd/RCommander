@@ -78,6 +78,7 @@ pub mod setup_guide;
 pub mod souls;
 pub mod sources;
 pub mod surfaces;
+pub mod toolkits;
 pub mod workloadpane;
 pub mod workloadrun;
 pub mod workplace;
@@ -869,6 +870,8 @@ pub struct Model {
     pub task_evidence_root: Option<std::path::PathBuf>,
     /// Read-only selection and filter state of the native Workplace view.
     pub workplace: workplace::WorkplaceState,
+    /// KIT.1 native activity-toolkit panel state.
+    pub toolkit: toolkits::ToolkitUiState,
     /// Token House corridor/room view state (Milestone 2E.10); view state only.
     pub home: home::HomeUi,
     pub memory_ui: crate::model::memory::MemoryUiState,
@@ -1327,6 +1330,7 @@ impl Model {
             task_wait_next_due_at: None,
             task_evidence_root: None,
             workplace: workplace::WorkplaceState::default(),
+            toolkit: toolkits::ToolkitUiState::default(),
             home: home::HomeUi::default(),
             memory_ui: crate::model::memory::MemoryUiState::default(),
             orders_ui: crate::model::orders::OrderUiState::default(),

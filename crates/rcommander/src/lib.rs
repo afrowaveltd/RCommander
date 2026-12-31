@@ -32,6 +32,7 @@ pub mod residence_cli;
 pub mod settings_writer;
 pub mod system_open;
 pub mod theme;
+pub mod toolkit_cli;
 pub mod ui;
 
 pub use model::{Model, Panel, Side};

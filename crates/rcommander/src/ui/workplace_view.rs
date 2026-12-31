@@ -110,6 +110,12 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<S
         return place.is_none();
     }
     ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button(model.t("toolkit.open")).clicked() {
+            model.toolkit.open = true;
+            model.toolkit_refresh();
+        }
+    });
     if let Some(failure) = model.workplace.storage_failure.clone() {
         wrapped(
             ui,
@@ -154,6 +160,8 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<S
             });
     }
     apply_actions(ui.ctx(), model, actions);
+    let ctx = ui.ctx().clone();
+    crate::ui::toolkit_view::window(&ctx, model, palette);
     false
 }
 

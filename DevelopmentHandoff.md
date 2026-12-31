@@ -1,3 +1,83 @@
+# 2026-12-31 — Milestone KIT.1 handoff (Activity toolkits, on-demand tool discovery and task-based preparation)
+
+**Goal.** Let an authorized resident or external agent request tools once through an ordinary
+typed durable Task ("Please prepare filesystem, Git and Rust development tools for this project")
+and receive a compact activity toolkit appropriate to its current activity; keep the complete
+installed catalogue discoverable without permanently injecting all schemas; work deterministically
+without an inference provider; preserve existing broker/permission/task/Order contracts. Branch
+`feat/kit1-toolkits` from `main` `28433258`; unrelated untracked
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` preserved and not committed.
+
+**Branch/commits.** Branch `feat/kit1-toolkits`; feature commit, PR and CI hashes are recorded in
+`ImplementationStatus.md` and in the documentation record after verification.
+
+**Changed files.** New: `crates/rc-runtime/src/toolkits/{mod.rs,service.rs,benchmark.rs,tests.rs}`,
+`crates/rcommander/src/toolkit_cli.rs`, `crates/rcommander/src/model/toolkits.rs`,
+`crates/rcommander/src/ui/toolkit_view.rs`, `crates/rcommander/tests/toolkit_cli.rs`,
+`Docs/Toolkits-KIT1-2026-12-31.md`. Modified:
+`crates/rc-runtime/src/session_store.rs` (schema v17 toolkit tables/indexes),
+`crates/rc-runtime/src/lib.rs`, `crates/rc-runtime/src/external_sessions.rs` (toolkit task type,
+typed request/payload, preflight/executor, compact handshake description),
+`crates/rc-runtime/src/external_sessions/tests.rs` (SubmitExternalTaskRequest fixture field),
+`crates/rc-runtime/src/mailbox/tests.rs` (schema v17 assertion),
+`crates/rc-runtime/Cargo.toml` (rc-agent dependency for file-manager catalogue descriptors),
+`crates/rc-agent/src/server.rs` (`catalogue_descriptors` extracting the existing 29-tool
+file-manager catalogue without changing tools/schemas), `crates/rcommander/src/{lib.rs,main.rs}`,
+`crates/rcommander/src/external_mcp.rs` (`toolkit_request` parsing for `rc_task_submit`),
+`crates/rcommander/src/model/mod.rs`, `crates/rcommander/src/ui/{mod.rs,workplace_view.rs}`,
+`crates/rcommander/tests/{external_sessions_mcp.rs,i18n_keys.rs,durable_workplace.rs}` fixture
+fields, both locale trees EN/CS/AR (byte-identical), `Docs/Workplace/*`,
+`Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`, `ImplementationStatus.md`,
+this file. `Cargo.lock` updated only with the `rc-agent` dependency edge for `rc-runtime`.
+
+**Decisions.** Toolkits are scoped selection state over the existing catalogue, never a permission
+authority, broker or executor. State is persisted in the existing profile session DB (schema v17),
+keyed by profile/principal/session/workspace/project/Order+assignment revision/activity+revision;
+pins are per principal, presets private, current activity per scope. Every read/write revalidates
+catalogue revision/availability/authorization; stale bindings prune on access/restart; revoked
+permissions make pinned/prepared tools Unauthorized/refuse Use. Recommendations are deterministic,
+bounded (default 4, max 5, TTL 900 s), optional and discarded on activity revision/catalogue
+change; accepted selection retains chosen tool, drops siblings, preserves pins/explicit/other
+toolkits; metrics track offered/selected/used/missed/expired/rejected separately. Context rendering
+keeps a permanent discovery hint, omits schemas by default, bounds tools/schema/token budget and
+exposes a stable fingerprint. External task toolkit preflight and executor re-check session
+state/permission/task-type; a revoked session fails with zero state change; a cancelled task does
+not consume a recommendation batch; no polling loop or inference. Catalogue inventory is built
+from actual sources only (30 external ops, 29 separate file-manager MCP descriptors, native
+records, actual DeveloperTools project binding, configured MCP records when supplied); missing
+Rust/Git/translation capabilities are reported honestly. Native UI/CLI/MCP/EN-CS-AR integration
+uses existing translation and theme infrastructure; Arabic RTL preserved.
+
+**Verification.** Local Windows 11 (`--locked --offline` unless noted):
+`cargo fmt --all --check` exit 0; `cargo clippy --locked --offline --workspace --all-targets -- -D
+warnings` exit 0; `cargo test --locked --offline --workspace --no-fail-fast` 99 suites / 4 939
+passed / 0 failed / 45 ignored (before one final localization parity test addition);
+`cargo test --locked --offline --workspace --all-targets --no-fail-fast` 85 suites / 4 917 passed /
+0 failed / 45 ignored on final tree including that test; focused `toolkits::tests` 6/6,
+`toolkit_cli` 1/1, `i18n_keys` 6/6, `external_sessions` 13/13, `external_sessions_mcp` 13/13;
+GNU cross-check exit 0 (133 s, cross-check only); release build exit 0 (414 s, Cargo 6m53s); locale trees byte-identical.
+Benchmark measured deterministic baseline (held-out 13 intents; actual+developer 68 / synthetic 100
+/ synthetic 1 000): Top-1 0.889, Top-3/Top-5 1.000, abstention 1.000, incorrect recs 0, missed 0,
+inference 0, cache reusable, activity-switch/parallel-Order isolation true; context 56 819 B /
+14 205 est. tokens full vs 1 627 B / 407 est. tokens provider fragment (68 entries) and 460 308 B /
+115 077 est. tokens full vs 1 628 B / 407 provider (1 000 synthetic); Laya/Tev1 unavailable and
+not measured, no downloads. Hosted CI pending PR creation/verification and recorded in the documentation record commit. ORD.3 documentation CI run
+`52978247531` on `28433258` recorded success.
+
+**Known risks/limitations.** No Laya/Tev1/paid inference measurements; deterministic parser asks
+clarification for ambiguous wording; benchmark latency includes local SQLite persistence in a
+debug test profile and RSS was not instrumented; external session toolkit catalogue does not
+automatically include owner-local plugin/MCP tools unless supplied; native UI project path binds
+DeveloperTools only when a real project is supplied; no KIT.2, installation/manufacturing,
+billing/rewards, federation, CORE.UX or release. See `Docs/Toolkits-KIT1-2026-12-31.md` for
+inventory, context measurements, benchmark methodology/results and test matrix.
+
+**Next step.** Recommended next milestone: KIT.2 (capability routing and commissioning missing
+tools), after owner review of the KIT.1 UI/localization and optional local Laya/Tev1 benchmark
+adapters. KIT.1 complete; no release published; KIT.2 and CORE.UX not started.
+
+---
+
 # 2026-12-31 — Milestone ORD.3 handoff (Collaborative interventions, impact analysis and revision-aware execution)
 
 **Goal.** Make assignment interventions collaborative, durable and safe: every intervention is a

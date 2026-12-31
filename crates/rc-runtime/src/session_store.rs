@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 16;
+pub const SESSION_SCHEMA_VERSION: u32 = 17;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1584,6 +1584,106 @@ CREATE TABLE IF NOT EXISTS order_evidence_compatibilities (
 );
 CREATE INDEX IF NOT EXISTS idx_order_evidence_compatibilities_order
     ON order_evidence_compatibilities(order_id, evidence_id, target_assignment_revision, assessed_at ASC);
+
+"#,
+    },
+    Migration {
+        version: 17,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS toolkit_states (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    session_id TEXT,
+    workspace_ref TEXT,
+    project_ref TEXT,
+    order_id TEXT,
+    assignment_revision INTEGER,
+    activity_id TEXT NOT NULL,
+    activity_revision INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(activity_id) > 0),
+    CHECK (activity_revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_toolkit_states_owner
+    ON toolkit_states(profile_id, principal_id, activity_id);
+CREATE TABLE IF NOT EXISTS toolkit_current (
+    scope_key TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    session_id TEXT,
+    workspace_ref TEXT,
+    project_ref TEXT,
+    order_id TEXT,
+    assignment_revision INTEGER,
+    activity_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS toolkit_pins (
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    pinned_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, principal_id, tool_id)
+);
+CREATE TABLE IF NOT EXISTS toolkit_presets (
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tools_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    PRIMARY KEY (profile_id, principal_id, name),
+    CHECK (json_valid(tools_json))
+);
+CREATE TABLE IF NOT EXISTS toolkit_recommendations (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    session_id TEXT,
+    workspace_ref TEXT,
+    project_ref TEXT,
+    order_id TEXT,
+    assignment_revision INTEGER,
+    activity_id TEXT NOT NULL,
+    activity_revision INTEGER NOT NULL,
+    catalogue_revision TEXT NOT NULL,
+    context_fingerprint TEXT NOT NULL,
+    tools_json TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    state TEXT NOT NULL,
+    selected_tool_id TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (activity_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_toolkit_recommendations_owner
+    ON toolkit_recommendations(profile_id, principal_id, activity_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS toolkit_metrics (
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    offered INTEGER NOT NULL DEFAULT 0,
+    selected INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    missed INTEGER NOT NULL DEFAULT 0,
+    expired INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, principal_id, tool_id)
+);
 "#,
     },
 ];

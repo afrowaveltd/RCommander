@@ -22719,7 +22719,7 @@ private profile was accessed).
   (separate-process CLI end-to-end), `external_sessions_mcp` ORD.3 test (separate-process MCP) and
   `model::orders::tests` 3/3 including UI model flow.
 - Validation: Local Windows 11 validation (2026-12-31, `--locked --offline` unless noted): `cargo fmt --all --check` exit 0; `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` exit 0; `cargo test --locked --offline --workspace` **98 suites / 4 931 passed / 0 failed / 45 ignored**; `cargo test --locked --offline --workspace --all-targets` **84 suites / 4 908 passed / 0 failed / 45 ignored**; `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0 in 2m00s (cross-check only; no GNU link/test run); `cargo build --locked --offline --workspace --release` exit 0 in 6m37s (397s). Focused runs (post-final revision): `rc-runtime orders::ord3_tests` 12/12, `orders::docs::tests` 9/9, `orders::tests` 5/5, `household::tests` 18/18; `rcommander model::orders::tests` 3/3, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1, `orders_docs_cli` 1/1, `orders_ord3_cli` 1/1, `external_sessions_mcp` 12/12; locale trees byte-identical; `Cargo.lock` unchanged.
-- Hosted CI: **Quality gates** PR [#106](https://github.com/afrowaveltd/RCommander/pull/106) run `52972201969` succeeded on head `c1df37db` (Linux workspace — formatting, authentication guard, model/tool contracts, workspace tests, clippy and release build — and Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped). PR #106 merged fast-forward into `main` at `c1df37db`; branch `feat/ord3-interventions` deleted locally and on the remote. No release published.
+- Hosted CI: **Quality gates** PR [#106](https://github.com/afrowaveltd/RCommander/pull/106) run `52972201969` succeeded on head `c1df37db` (documentation record commit `28433258`: post-merge **Quality gates** run `52978247531` success, recorded 2026-12-31 during KIT.1 baseline) (Linux workspace — formatting, authentication guard, model/tool contracts, workspace tests, clippy and release build — and Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped). PR #106 merged fast-forward into `main` at `c1df37db`; branch `feat/ord3-interventions` deleted locally and on the remote. No release published.
 - Documentation: `Docs/Orders-ORD3-2026-12-31.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`; ORD.2 post-merge CI
@@ -22729,3 +22729,86 @@ private profile was accessed).
   semantic planning or fabricated estimates/confidence; bounded whole-document Workplace editor;
   no automatic inference/paid calls, federation, billing, rewards, public publication, animated
   workplace, KIT.1/2 or CORE.UX; orders stay outside household packages.
+
+## 2026-12-31 — KIT.1 Activity toolkits, on-demand tool discovery and task-based preparation (implemented)
+
+- Implemented selection state over the existing capability catalogue and existing durable
+  Task/event/broker/permission paths (no parallel scheduler, messenger, permission authority or
+  task database). New `rc-runtime::toolkits` (`mod.rs`, `service.rs`, `benchmark.rs`, `tests.rs`):
+  deterministic catalogue discovery/inventory/search/describe, scoped persistent toolkits,
+  pins, private presets, bounded optional recommendations (default 4/max 5, TTL 900 s), feedback
+  counters (`offered`, `selected`, `used`, `missed`, `expired`, `rejected`) and compact provider
+  context rendering with a permanent discovery hint and fingerprint reuse.
+- Additive session schema **v17**: `toolkit_states`, `toolkit_current`, `toolkit_recommendations`,
+  `toolkit_presets`, `toolkit_pins`, `toolkit_metrics` + indexes; `SESSION_SCHEMA_VERSION = 17`;
+  mailbox schema assertion updated; v1–v16 preserved.
+- Actual catalogue baseline (`ToolkitCatalogue::runtime_default()`): **60 entries** — 30 external
+  collaboration operations (verified `ExternalOperation::ALL`), 29 separate file-manager MCP tools
+  (including conditional Git tools), 1 native baseline tool. Native application adds actual
+  `Model::catalogue_records()` (built-ins/provider/wait/configured/registered MCP tools); actual
+  `DeveloperTools` binding adds project tools only when bound to a real project (benchmark fixture:
+  +8 developer = 68; plugin translation fixture +1 = 69). No tools fabricated; Rust/Git/translation
+  availability reported honestly.
+- Typed Task integration: `ExternalTaskType::Toolkit` (3 deterministic task types total),
+  bounded typed `toolkit_request` (operations inspect/inventory/search/describe/prepare/add/return/
+  replace/explain/recommend/reset/pin/unpin/use/accept_recommendation/reject_recommendation/
+  switch_activity/save_preset/list_presets/apply_preset/delete_preset/metrics), existing
+  idempotency/replay/completion/evidence path, preflight and executor-time session
+  re-authorization; revoked session fails with `session_revoked` and zero toolkit change; no
+  polling loop, no inference. External MCP `rc_task_submit` accepts toolkit tasks; tool count
+  remains 30 and permission catalogue unchanged; file-manager MCP remains separate.
+- Context: schemas omitted from toolkit views; exact schema only via `describe`; provider fragment
+  bounded (`max_tools` default 8, schema cap, optional token budget, permanent discovery hint,
+  omitted counts, stable fingerprint). Measured fixture (68 entries): full catalogue 56 819 B /
+  14 205 est. tokens vs provider fragment 1 627 B / 407 est. tokens; synthetic 1 000 entries:
+  460 308 B / 115 077 est. tokens vs provider fragment 1 628 B / 407 est. tokens (bytes measured,
+  tokens estimated; method recorded in `Docs/Toolkits-KIT1-2026-12-31.md`).
+- Benchmark harness (`crates/rc-runtime/src/toolkits/benchmark.rs`): 13 held-out intents (exact,
+  NL, multi-capability, ambiguity, negation, no-action, unavailable, similar names, conditional
+  availability) against actual+developer 68, synthetic 100 and synthetic 1 000 catalogues through
+  the real service/SQLite. Measured deterministic baseline: Top-1 0.889, Top-3 1.000, Top-5 1.000,
+  correct abstention 1.000, incorrect recommendations 0, missed capabilities 0, clarifications 1,
+  inference calls 0, retries 0, cache reusable and activity-switch/parallel-Order isolation true at
+  all sizes; mean/p50/p95 latency 939.1/1072/1674 µs (68), 995.6/1192/1682 µs (100),
+  2987.0/3057/8453 µs (1 000). Laya/Tev1 adapters unavailable/not configured; no model downloaded
+  or started; measurements not claimed for them.
+- Surfaces: native Workplace `Toolkit` window (`ui/toolkit_view.rs`) with inspect/prepare/add/
+  return/replace/explain/recommend/reset/pin/unpin/use/search/describe/inventory/metrics/presets/
+  pending tasks and status/permission/missing/unauthorized display; owner CLI `rcommander toolkit`
+  (`toolkit_cli.rs`; `--project` for actual developer binding; `--confirm` for mutations); MCP
+  `rc_task_submit` typed toolkit tasks. EN/CS/AR keys added to both locale trees (byte-identical);
+  Arabic RTL direction preserved.
+- Tests added: `crates/rc-runtime/src/toolkits/tests.rs` 6 tests (mandatory two-agent Rust vs
+  translation acceptance with tasks/pins/activity switch/delayed recommendation/restart/revocation/
+  empty recovery; discovery/context/negation/missing/zero side effects; recommendations selection/
+  rejection/expiry/catalogue change/metrics; isolation/concurrent modifications/presets/overlap/
+  idempotence with same resident on two Orders; durable task duplicates/revocation/cancelled
+  recommendation/no-action; benchmark reproducible across 68/100/1 000), `crates/rcommander/tests/
+  toolkit_cli.rs` separate-process CLI test, `crates/rcommander/tests/external_sessions_mcp.rs`
+  new separate-process MCP toolkit test (13 total), `crates/rcommander/tests/i18n_keys.rs`
+  EN/CS/AR toolkit key parity + RTL test (6 total).
+- Validation: Local Windows 11 (`--locked --offline`) — `cargo fmt --all --check` exit 0; strict
+  workspace clippy `--all-targets -- -D warnings` exit 0 (final tree); `cargo test --locked
+  --offline --workspace --no-fail-fast` **99 suites / 4 939 passed / 0 failed / 45 ignored**
+  (including 8 new tests; one additional locale parity test was added immediately after and is
+  included in the all-targets run below); `cargo test --locked --offline --workspace --all-targets
+  --no-fail-fast` **85 suites / 4 917 passed / 0 failed / 45 ignored** on the final tree
+  (includes all new tests); focused `toolkits::tests` 6/6, `toolkit_cli` 1/1, `i18n_keys` 6/6,
+  `external_sessions` 13/13, `external_sessions_mcp` 13/13. GNU cross-check (`cargo check --locked --offline --workspace --all-targets --target x86_64-pc-windows-gnu`)
+  exit 0 in 133 s (cross-check only; no GNU link/runtime test). Release build (`cargo build --locked
+  --offline --workspace --release`) exit 0 in 414 s (Cargo 6m53s). Hosted CI: pending PR creation/
+  verification; recorded in the documentation record commit after checks pass.
+- Docs: new `Docs/Toolkits-KIT1-2026-12-31.md`; updates to
+  `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
+  `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`,
+  `ImplementationStatus.md`, `DevelopmentHandoff.md`; ORD.3 post-merge documentation CI run
+  `52978247531` on `28433258` recorded success. No release published.
+- Known limitations: Laya/Tev1/hybrid model measurements unavailable (optional replaceable
+  adapter boundary/harness preserved); deterministic alias/keyword/family parser asks clarification
+  for ambiguous requests; benchmark latency includes SQLite persistence on one Windows debug test
+  host; process RSS not instrumented (serialized/shallow catalogue footprint reported); default
+  external session catalogue does not automatically include owner-local plugin/MCP tools unless a
+  catalogue is supplied (`with_toolkit_catalogue`), while native UI includes
+  `Model::catalogue_records()`; no KIT.2 routing/manufacturing, installation, billing, rewards,
+  federation, CORE.UX or release publication. Unrelated untracked backup archive and
+  `package-lock.json` preserved and never committed.

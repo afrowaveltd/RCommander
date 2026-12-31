@@ -446,6 +446,7 @@ fn interoperability_measurements_are_recorded_on_a_fixture_profile() {
                     text: None,
                     project_ref: None,
                     workspace_ref: None,
+                    toolkit: None,
                 },
                 at + index,
             )
@@ -4380,4 +4381,189 @@ fn separate_process_order_interventions_impact_adaptation_and_revision_evidence(
             .iter()
             .any(|d| d["task_id"] == mailbox_task.as_str())
     );
+}
+
+#[test]
+fn separate_process_toolkit_task_through_mcp_is_typed_deterministic_and_scoped() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let (request, is_error) = client.tool(
+        "rc_session_request",
+        json!({
+            "client_id": "kit1-mcp",
+            "client_instance_id": "kit1-mcp-1",
+            "display_name": "KIT.1 MCP fixture",
+            "transport": "stdio_mcp",
+            "logical_agent_id": "kit1.agent",
+            "requested_permissions": [
+                "external.task.submit",
+                "external.task.inspect",
+                "external.evidence.retrieve",
+                "continuation.event.inspect"
+            ],
+            "requested_task_types": ["toolkit"],
+            "requested_duration_seconds": 3600,
+            "note": "KIT.1 toolkit task fixture"
+        }),
+    );
+    assert!(!is_error, "{request}");
+    let session_id = request["session_id"].as_str().unwrap().to_string();
+    let creds = credentials(&request, "kit1-mcp", "kit1-mcp-1");
+    let (approved, code) = owner_cli(
+        profile.path(),
+        &[
+            "approve",
+            &session_id,
+            "--permissions",
+            "external.task.submit,external.task.inspect,external.evidence.retrieve,continuation.event.inspect",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{approved}");
+    let submit_args = merge_credentials(
+        json!({
+            "idempotency_key": "kit1-mcp-prepare-1",
+            "task_type": "toolkit",
+            "title": "Prepare git tools",
+            "toolkit_request": {
+                "operation": "prepare",
+                "request_text": "Please prepare Git tools.",
+                "activity_id": "mcp-work"
+            }
+        }),
+        &creds,
+    );
+    let (submitted, is_error) = client.tool("rc_task_submit", submit_args.clone());
+    assert!(!is_error, "{submitted}");
+    assert_eq!(submitted["accepted"], true);
+    assert_eq!(submitted["receipt"]["execution_started"], false);
+    let task_id = submitted["receipt"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (run, code) = owner_cli(profile.path(), &["run-pending", "--confirm"]);
+    assert_eq!(code, 0, "{run}");
+    assert_eq!(run["data"]["report"]["completed"], 1);
+    let (result, is_error) = client.tool(
+        "rc_task_result",
+        merge_credentials(json!({"task_id": task_id}), &creds),
+    );
+    assert!(!is_error, "{result}");
+    assert_eq!(result["result_available"], true);
+    assert!(
+        result["result"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("toolkit prepare: ok=true")
+    );
+    let evidence_id = result["result"]["evidence_refs"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (evidence, is_error) = client.tool(
+        "rc_evidence_get",
+        merge_credentials(
+            json!({"evidence_id": evidence_id, "offset": 0, "max_bytes": 4096}),
+            &creds,
+        ),
+    );
+    assert!(!is_error, "{evidence}");
+    assert_eq!(evidence["content_trust"], "data_only");
+    assert_eq!(
+        evidence["evidence"]["verification_status"],
+        "digest_verified"
+    );
+    // The owner's toolkit namespace is distinct from the external agent's session namespace:
+    // inspecting the same activity as owner must not reveal the agent's prepared tools.
+    let inspect = Command::new(bin())
+        .args(["toolkit", "inspect", "--activity", "mcp-work", "--json"])
+        .env("RCOMMANDER_CONFIG_DIR", profile.path())
+        .output()
+        .expect("run toolkit inspect CLI");
+    let inspect_value: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(inspect_value["ok"], true);
+    assert!(
+        inspect_value["data"]["toolkit"]["available_tools"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // A second typed task in the same authenticated session/activity observes the prepared state.
+    let (submitted_inspect, is_error) = client.tool(
+        "rc_task_submit",
+        merge_credentials(
+            json!({
+                "idempotency_key": "kit1-mcp-inspect-1",
+                "task_type": "toolkit",
+                "title": "Inspect git tools",
+                "toolkit_request": {"operation": "inspect", "activity_id": "mcp-work"}
+            }),
+            &creds,
+        ),
+    );
+    assert!(!is_error, "{submitted_inspect}");
+    let inspect_task = submitted_inspect["receipt"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (run, code) = owner_cli(profile.path(), &["run-pending", "--confirm"]);
+    assert_eq!(code, 0, "{run}");
+    let (inspect_result, is_error) = client.tool(
+        "rc_task_result",
+        merge_credentials(json!({"task_id": inspect_task}), &creds),
+    );
+    assert!(!is_error, "{inspect_result}");
+    assert_eq!(inspect_result["result_available"], true);
+    let inspect_evidence_id = inspect_result["result"]["evidence_refs"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut collected = String::new();
+    let mut offset = 0u64;
+    for _ in 0..64 {
+        let (page, is_error) = client.tool(
+            "rc_evidence_get",
+            merge_credentials(
+                json!({"evidence_id": inspect_evidence_id, "offset": offset, "max_bytes": 4096}),
+                &creds,
+            ),
+        );
+        assert!(!is_error, "{page}");
+        if let Some(excerpt) = page["evidence"]["excerpt"].as_str() {
+            collected.push_str(excerpt);
+        }
+        if !page["evidence"]["further_content_available"]
+            .as_bool()
+            .unwrap_or(false)
+        {
+            break;
+        }
+        let next = page["evidence"]["next_offset"]
+            .as_u64()
+            .unwrap_or(offset + 1);
+        if next <= offset {
+            break;
+        }
+        offset = next;
+    }
+    assert!(
+        collected.contains("file_manager_mcp__git_status"),
+        "inspect evidence did not contain the prepared tool: {collected}"
+    );
+    // Invalid toolkit_request is rejected without executing or creating a task.
+    let (bad, is_error) = client.tool(
+        "rc_task_submit",
+        merge_credentials(
+            json!({
+                "idempotency_key": "kit1-mcp-bad-1",
+                "task_type": "toolkit",
+                "title": "Bad toolkit",
+                "toolkit_request": {"operation": "prepare", "unknown_field": true}
+            }),
+            &creds,
+        ),
+    );
+    assert!(is_error, "{bad}");
+    client.shutdown();
 }

@@ -117,6 +117,7 @@ fn submit(
             text: text.map(str::to_string),
             project_ref: None,
             workspace_ref: None,
+            toolkit: None,
         },
         at,
     )
@@ -733,6 +734,7 @@ fn cross_agent_task_and_project_scope_isolation_holds() {
                 text: None,
                 project_ref: Some("project-beta".into()),
                 workspace_ref: None,
+                toolkit: None,
             },
             at,
         )
@@ -749,6 +751,7 @@ fn cross_agent_task_and_project_scope_isolation_holds() {
                 text: None,
                 project_ref: None,
                 workspace_ref: None,
+                toolkit: None,
             },
             at,
         )

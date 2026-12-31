@@ -1,3 +1,10 @@
+> **Update 31 December 2026 (KIT.1).** Added `ExternalTaskType::Toolkit` with a typed bounded
+> `toolkit_request` (prepare/add/return/replace/explain/recommend/reset/inspect/search/pins/
+> presets/recommendation decisions/feedback) executed deterministically in the existing queued-task
+> path with session preflight re-authorization. Tool count (30), permission catalogue and
+> file-manager MCP separation are unchanged; toolkit selection grants no permission and executes no
+> tool. See [Docs/Toolkits-KIT1-2026-12-31.md](Toolkits-KIT1-2026-12-31.md).
+>
 > **Update 31 December 2026 (ORD.3).** `rc_order` adds typed intervention actions
 > (`deliver_events`, `mark_events_delivered`, `delivery_status`, `change_assess`,
 > `change_withdraw`, `impact_report`, `adaptation_tests/implement/compatibility/verify/failure`,
@@ -122,6 +129,8 @@ execution):
 2. `bounded_text_analysis` — deterministic byte/line/word statistics and SHA-256 digest over
    supplied text (≤16 KiB) treated strictly as data; output is statistics only, never a summary
    of instructions or a rewrite of raw content.
+3. `toolkit` (KIT.1) — typed activity toolkit selection/discovery over the authorized capability
+   catalogue (no inference, tool execution or permission grant).
 
 External submission states: request received, accepted, awaiting approval (owner), queued,
 running, waiting, completed, failed, rejected, uncertain. Acceptance is explicitly not
@@ -262,7 +271,8 @@ in tests. Release-build and long-running multi-thousand-session measurements wer
 
 ## 11. Known limits and boundaries
 
-- Only two deterministic task types; no arbitrary shell, remote execution, model inference,
+- Only three deterministic task types (`capability_summary`, `bounded_text_analysis`, `toolkit`);
+  no arbitrary shell, remote execution, model inference,
   delegation/reassignment, automatic wake-up, uncertain replay, public network listener, GPU/RAM
   management, distributed scheduler, personal chronicle, social rooms, SQL catalogue, executable
   plugins, media generation, Hermes/LocalMaxxer configuration changes, paid inference, model

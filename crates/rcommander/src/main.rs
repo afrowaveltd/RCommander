@@ -115,6 +115,9 @@ fn main() {
     if let Some(code) = rcommander::orders_cli::run(&args) {
         std::process::exit(code);
     }
+    if let Some(code) = rcommander::toolkit_cli::run(&args) {
+        std::process::exit(code);
+    }
     if let Some(code) = rcommander::diagnostics_cli::run(&args) {
         std::process::exit(code);
     }

@@ -54,6 +54,8 @@ const SOURCES: &[&str] = &[
     include_str!("../src/model/setup_guide.rs"),
     include_str!("../src/model/setup_assistant.rs"),
     include_str!("../src/ui/home_view.rs"),
+    include_str!("../src/ui/toolkit_view.rs"),
+    include_str!("../src/model/toolkits.rs"),
     include_str!("../src/model/home.rs"),
     include_str!("../src/model/household.rs"),
 ];
@@ -236,4 +238,36 @@ fn every_risk_statement_is_translated() {
             }
         }
     }
+}
+
+#[test]
+fn toolkit_keys_exist_in_czech_arabic_both_trees_and_arabic_is_rtl() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |relative: &str| -> toml::Value {
+        toml::from_str(&std::fs::read_to_string(root.join(relative)).unwrap()).unwrap()
+    };
+    for tree in ["locales", "crates/rc-i18n/locales"] {
+        let en = read(&format!("{tree}/en.toml"));
+        let cs = read(&format!("{tree}/cs.toml"));
+        let ar = read(&format!("{tree}/ar.toml"));
+        let en_strings = en["strings"].as_table().unwrap();
+        let cs_strings = cs["strings"].as_table().unwrap();
+        let ar_strings = ar["strings"].as_table().unwrap();
+        let toolkit_keys: Vec<&String> = en_strings
+            .keys()
+            .filter(|key| key.starts_with("toolkit."))
+            .collect();
+        assert!(
+            toolkit_keys.len() >= 40,
+            "{tree}: expected toolkit vocabulary"
+        );
+        for key in toolkit_keys {
+            assert!(cs_strings.contains_key(key), "{tree}: cs missing {key}");
+            assert!(ar_strings.contains_key(key), "{tree}: ar missing {key}");
+            assert!(!ar_strings[key].as_str().unwrap().trim().is_empty());
+            assert!(!cs_strings[key].as_str().unwrap().trim().is_empty());
+        }
+    }
+    assert!(rc_i18n::direction_for_code("ar").is_rtl());
+    assert!(!rc_i18n::direction_for_code("cs").is_rtl());
 }

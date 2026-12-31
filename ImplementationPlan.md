@@ -17078,6 +17078,24 @@ migration. Details and evidence are in [Docs/Orders-ORD3-2026-12-31.md](Docs/Ord
 and `ImplementationStatus.md`. KIT.1–2 and CORE.UX remain planned only; no release was published
 as part of ORD.3.
 
+#### 2026-12-31 — KIT.1 implemented
+
+KIT.1 (activity toolkits, on-demand tool discovery and task-based preparation, "Order tools as
+ordinary Tasks") is implemented as selection state over the existing capability catalogue and
+existing durable Task/event/broker/permission paths: additive session schema v17 toolkit tables
+(scoped by profile, authenticated principal, session, workspace/project, Order + assignment
+revision, activity + revision), deterministic catalogue discovery over the actual sources
+(30 external collaboration operations, 29 file-manager MCP tools, native tools, actual
+`DeveloperTools` project binding, and configured/registered MCP records when supplied), typed
+`ExternalTaskType::Toolkit` with `toolkit_request` operations (prepare/add/return/replace/
+explain/recommend/reset/inspect/search and pins/recs/presets/feedback), negation and clarification,
+bounded optional recommendations with TTL/stale invalidation, compact provider-context rendering
+and fingerprint caching, native Workplace toolkit window, owner CLI and existing `rc_task_submit`
+MCP integration. Details, measured catalogue inventory, benchmark methodology/results
+(deterministic baseline; Laya/Tev1 unavailable, no model downloaded) and validation evidence are in
+[Docs/Toolkits-KIT1-2026-12-31.md](Docs/Toolkits-KIT1-2026-12-31.md) and `ImplementationStatus.md`.
+KIT.2 and CORE.UX remain planned only; no release was published.
+
 Owner direction (2026-12-30, planning only, no implementation required in ORD.1): explore
 long-term resident individuality without modifying underlying model weights, reproducible and
 transparent resident environments (exact model identity/version, weight fingerprint where

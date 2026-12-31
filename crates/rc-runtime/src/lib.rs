@@ -94,6 +94,7 @@ pub mod task_continuation_flow;
 pub mod task_events;
 pub mod task_wait_service;
 pub mod task_wait_tools;
+pub mod toolkits;
 pub mod verification_admission;
 pub mod workload_approval;
 pub mod workload_board;

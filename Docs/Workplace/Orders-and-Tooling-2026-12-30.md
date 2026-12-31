@@ -1,3 +1,13 @@
+> **Update 31 December 2026 (KIT.1 implemented).** Activity toolkits, on-demand catalogue
+> discovery and task-based preparation are implemented over the existing capability catalogue,
+> durable Tasks, events and permission/broker path: typed `toolkit` tasks (prepare/add/return/
+> replace/explain/recommend/reset/inspect/search/pins/presets/recommendation decisions/feedback),
+> deterministic discovery with negation and clarification, compact provider context, native
+> Workplace toolkit panel, owner CLI `rcommander toolkit` and MCP `rc_task_submit` support.
+> Deterministic benchmark and catalogue inventory are recorded in
+> [Docs/Toolkits-KIT1-2026-12-31.md](../Toolkits-KIT1-2026-12-31.md); KIT.2 and CORE.UX below
+> remain planned only. Toolkit selection grants no permission and executes no tool.
+>
 > **Update 31 December 2026 (ORD.3 implemented).** Collaborative interventions, durable event
 > delivery cursors (separate from acknowledgement), completed-work-first impact analysis, safe
 > task fencing/adaptation gates, revision-specific evidence provenance/compatibility review and
@@ -120,6 +130,12 @@ duplicate delivery, a late result under the old revision, a failed regression, a
 proposal and restart mid-change. A comment alone must never replan the order.
 
 ## KIT.1 — Order tools as ordinary Tasks
+
+**Implemented 31 December 2026.** See
+[Docs/Toolkits-KIT1-2026-12-31.md](../Toolkits-KIT1-2026-12-31.md) for the toolkit ownership and
+lifecycle contract, actual catalogue inventory, authorization/isolation guarantees, context
+strategy, benchmark methodology and measured results (deterministic baseline; Laya/Tev1
+unavailable), UI/CLI/MCP surfaces and known limitations.
 
 An agent can request "I need filesystem, Git and Rust tools for this project" once.
 Use an existing typed Task submission and completion event. No status polling loop.

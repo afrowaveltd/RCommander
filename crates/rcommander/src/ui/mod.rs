@@ -32,6 +32,7 @@ pub mod room_window;
 pub mod setup_assistant_view;
 pub mod setup_guide_view;
 pub mod thumbs;
+pub mod toolkit_view;
 pub mod transfer_window;
 pub mod viewer_window;
 pub mod workload_view;

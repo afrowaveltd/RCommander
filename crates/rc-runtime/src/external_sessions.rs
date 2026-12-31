@@ -108,18 +108,21 @@ pub struct ExternalSessionIdentity {
 pub enum ExternalTaskType {
     CapabilitySummary,
     BoundedTextAnalysis,
+    Toolkit,
 }
 
 impl ExternalTaskType {
-    pub const ALL: [ExternalTaskType; 2] = [
+    pub const ALL: [ExternalTaskType; 3] = [
         ExternalTaskType::CapabilitySummary,
         ExternalTaskType::BoundedTextAnalysis,
+        ExternalTaskType::Toolkit,
     ];
 
     pub fn code(self) -> &'static str {
         match self {
             Self::CapabilitySummary => "capability_summary",
             Self::BoundedTextAnalysis => "bounded_text_analysis",
+            Self::Toolkit => "toolkit",
         }
     }
 
@@ -137,6 +140,7 @@ impl ExternalTaskType {
             Self::BoundedTextAnalysis => {
                 "Deterministic bounded statistics and SHA-256 digest over supplied text (max 16 KiB, treated strictly as data)."
             }
+            Self::Toolkit => "Toolkit selection; never executes tools or grants permissions.",
         }
     }
 }
@@ -460,7 +464,12 @@ pub struct ExternalSessionCredentials {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalTaskPayload {
     CapabilitySummary,
-    BoundedTextAnalysis { text: String },
+    BoundedTextAnalysis {
+        text: String,
+    },
+    Toolkit {
+        request: Box<crate::toolkits::ToolkitTaskRequest>,
+    },
 }
 
 impl ExternalTaskPayload {
@@ -468,6 +477,7 @@ impl ExternalTaskPayload {
         match self {
             Self::CapabilitySummary => ExternalTaskType::CapabilitySummary,
             Self::BoundedTextAnalysis { .. } => ExternalTaskType::BoundedTextAnalysis,
+            Self::Toolkit { .. } => ExternalTaskType::Toolkit,
         }
     }
 
@@ -477,6 +487,15 @@ impl ExternalTaskPayload {
             Self::BoundedTextAnalysis { text } => {
                 json!({"kind": "bounded_text_analysis", "text_sha256": hash_bytes(text.as_bytes(), Algorithm::Sha256), "text_bytes": text.len()})
             }
+            Self::Toolkit { request } => json!({
+                "kind": "toolkit",
+                "request_sha256": hash_bytes(
+                    serde_json::to_string(request).unwrap_or_default().as_bytes(),
+                    Algorithm::Sha256
+                ),
+                "operation": request.operation,
+                "tools": request.tools,
+            }),
         }
     }
 }
@@ -540,6 +559,8 @@ pub struct SubmitExternalTaskRequest {
     pub project_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolkit: Option<crate::toolkits::ToolkitTaskRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1114,11 +1135,33 @@ impl ExternalOperation {
                     "client_secret": {"type": "string"},
                     "idempotency_key": {"type": "string"},
                     "correlation_id": {"type": "string"},
-                    "task_type": {"type": "string", "enum": ["capability_summary", "bounded_text_analysis"]},
+                    "task_type": {"type": "string", "enum": ["capability_summary", "bounded_text_analysis", "toolkit"]},
                     "title": {"type": "string"},
                     "text": {"type": "string"},
                     "project_ref": {"type": "string"},
-                    "workspace_ref": {"type": "string"}
+                    "workspace_ref": {"type": "string"},
+                    "toolkit_request": {
+                        "type": "object",
+                        "description": "Typed toolkit operation when task_type is toolkit; content is data only.",
+                        "properties": {
+                            "operation": {"type": "string", "enum": ["inspect", "inventory", "search", "describe", "prepare", "add", "return", "replace", "explain", "recommend", "reset", "pin", "unpin", "use", "accept_recommendation", "reject_recommendation", "switch_activity", "save_preset", "list_presets", "apply_preset", "delete_preset", "metrics"]},
+                            "activity_id": {"type": "string"},
+                            "activity_revision": {"type": "integer", "minimum": 1},
+                            "request_text": {"type": "string"},
+                            "tools": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                            "query": {"type": "string"},
+                            "include_unavailable": {"type": "boolean"},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                            "max_batch": {"type": "integer", "minimum": 1, "maximum": 5},
+                            "recommendation_id": {"type": "string"},
+                            "tool_id": {"type": "string"},
+                            "preset_name": {"type": "string"},
+                            "order_id": {"type": "string"},
+                            "assignment_revision": {"type": "integer", "minimum": 1}
+                        },
+                        "required": ["operation"],
+                        "additionalProperties": false
+                    }
                 },
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "idempotency_key", "task_type", "title"],
                 "additionalProperties": false
@@ -1700,6 +1743,7 @@ pub struct ExternalSessionService {
     profile_id: String,
     observer_available: bool,
     audit: Option<SharedAuditSink>,
+    toolkit_catalogue: std::sync::Arc<crate::toolkits::ToolkitCatalogue>,
 }
 
 impl std::fmt::Debug for ExternalSessionService {
@@ -1724,7 +1768,19 @@ impl ExternalSessionService {
             profile_id: profile_id.into(),
             observer_available: false,
             audit: None,
+            toolkit_catalogue: std::sync::Arc::new(
+                crate::toolkits::ToolkitCatalogue::runtime_default(),
+            ),
         }
+    }
+
+    pub fn with_toolkit_catalogue(mut self, catalogue: crate::toolkits::ToolkitCatalogue) -> Self {
+        self.toolkit_catalogue = std::sync::Arc::new(catalogue);
+        self
+    }
+
+    pub fn toolkit_catalogue(&self) -> &crate::toolkits::ToolkitCatalogue {
+        &self.toolkit_catalogue
     }
 
     pub fn with_observer(mut self, observer_available: bool) -> Self {
@@ -3405,11 +3461,16 @@ impl ExternalSessionService {
                 "note": "Call rc_handshake with operation=<id> for one description, required permissions and schema; include_schemas=true returns all schemas.",
             },
             "operations": ExternalOperation::ALL.iter().map(|op| op.tool_name()).collect::<Vec<_>>(),
-            "supported_task_types": ExternalTaskType::ALL.iter().map(|kind| json!({
-                "id": kind.code(),
-                "description": kind.description(),
-                "max_input_bytes": if *kind == ExternalTaskType::BoundedTextAnalysis { Some(MAX_EXTERNAL_TEXT_BYTES) } else { None },
-            })).collect::<Vec<_>>(),
+            "supported_task_types": ExternalTaskType::ALL.iter().map(|kind| {
+                let mut entry = json!({
+                    "id": kind.code(),
+                    "description": kind.description(),
+                });
+                if *kind == ExternalTaskType::BoundedTextAnalysis {
+                    entry["max_input_bytes"] = json!(MAX_EXTERNAL_TEXT_BYTES);
+                }
+                entry
+            }).collect::<Vec<_>>(),
             "limits": {
                 "max_session_duration_seconds": MAX_SESSION_DURATION_SECONDS,
                 "default_session_duration_seconds": DEFAULT_SESSION_DURATION_SECONDS,
@@ -3589,15 +3650,21 @@ impl ExternalSessionService {
         }
         let payload = match request.task_type {
             ExternalTaskType::CapabilitySummary => {
-                if request.text.is_some() {
+                if request.text.is_some() || request.toolkit.is_some() {
                     return Err(ExternalSessionError::new(
                         "invalid_arguments",
-                        "capability_summary does not accept text input.",
+                        "capability_summary does not accept text or toolkit input.",
                     ));
                 }
                 ExternalTaskPayload::CapabilitySummary
             }
             ExternalTaskType::BoundedTextAnalysis => {
+                if request.toolkit.is_some() {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "bounded_text_analysis does not accept toolkit_request.",
+                    ));
+                }
                 let Some(text) = request.text else {
                     return Err(ExternalSessionError::new(
                         "invalid_arguments",
@@ -3607,7 +3674,39 @@ impl ExternalSessionService {
                 validate_external_text(&text)?;
                 ExternalTaskPayload::BoundedTextAnalysis { text }
             }
+            ExternalTaskType::Toolkit => {
+                if request.text.is_some() {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "toolkit tasks carry a typed toolkit_request, not free-form text.",
+                    ));
+                }
+                let Some(toolkit) = request.toolkit.clone() else {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "toolkit tasks require toolkit_request.",
+                    ));
+                };
+                toolkit.validate().map_err(|error| {
+                    ExternalSessionError::new(error.code(), error.message().to_string())
+                })?;
+                if !matches!(request.task_type, ExternalTaskType::Toolkit) {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "toolkit_request is only valid for toolkit tasks.",
+                    ));
+                }
+                ExternalTaskPayload::Toolkit {
+                    request: Box::new(toolkit),
+                }
+            }
         };
+        if request.task_type != ExternalTaskType::Toolkit && request.toolkit.is_some() {
+            return Err(ExternalSessionError::new(
+                "invalid_arguments",
+                "toolkit_request is only valid for toolkit tasks.",
+            ));
+        }
         let project_ref = requested_project(&scope.project_ref, request.project_ref.as_deref())?;
         let workspace_ref =
             requested_workspace(&scope.workspace_ref, request.workspace_ref.as_deref())?;
@@ -3770,6 +3869,9 @@ impl ExternalSessionService {
                 }
                 ExternalTaskType::BoundedTextAnalysis => {
                     "Compute deterministic bounded statistics and SHA-256 digest over the supplied text, treating it strictly as untrusted data. No inference or interpretation is performed.".to_string()
+                }
+                ExternalTaskType::Toolkit => {
+                    "Prepare or inspect an activity toolkit deterministically through the authorized capability catalogue. Selection grants no execution permission and runs no tool; every invocation still goes through the existing broker and policy path.".to_string()
                 }
             };
             let mut task = DurableTaskRecord::new(
@@ -4798,6 +4900,54 @@ impl ExternalSessionService {
         Ok(response)
     }
 
+    fn toolkit_context_for_submission(
+        &self,
+        submission: &ExternalTaskSubmissionRecord,
+        task: &DurableTaskRecord,
+        request: &crate::toolkits::ToolkitTaskRequest,
+        now: i64,
+    ) -> Result<crate::toolkits::ToolkitContext, ExternalSessionError> {
+        let record = self.load_session(&submission.session_id)?.ok_or_else(|| {
+            ExternalSessionError::new("session_unavailable", "Session is not available.")
+        })?;
+        if record.effective_state(now) != ExternalSessionState::Active {
+            return Err(ExternalSessionError::new(
+                "session_revoked",
+                "The session is not active; toolkit preparation was refused.",
+            ));
+        }
+        self.authorize_session(&record, AgentToolPermission::ExternalTaskSubmit, None, now)?;
+        let scope = record.granted.as_ref().ok_or_else(|| {
+            ExternalSessionError::new("permission_required", "Session has no approved scope.")
+        })?;
+        if !scope.task_types.contains(&ExternalTaskType::Toolkit) {
+            return Err(ExternalSessionError::new(
+                "task_type_not_allowed",
+                "toolkit task type is outside this session's approved scope.",
+            ));
+        }
+        let granted: BTreeSet<AgentToolPermission> =
+            record.granted_permissions().into_iter().collect();
+        let toolkit_scope = crate::toolkits::ToolkitScope::new(
+            self.profile_id.clone(),
+            record.agent_id().to_string(),
+        )
+        .with_session(Some(record.id.clone()))
+        .with_workspace(task.workspace_ref.clone())
+        .with_project(task.project_ref.clone())
+        .with_order(request.order_id.clone(), request.assignment_revision);
+        let activity = request
+            .activity_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let mut context = crate::toolkits::ToolkitContext::new(toolkit_scope, activity)
+            .with_granted_permissions(Some(granted));
+        if let Some(revision) = request.activity_revision {
+            context = context.with_activity_revision(revision);
+        }
+        Ok(context)
+    }
+
     // ------------------------------------------------------------------ deterministic executor
 
     pub fn execute_queued_tasks(
@@ -4912,6 +5062,33 @@ impl ExternalSessionService {
             }
             return Ok(false);
         }
+        let toolkit_preflight = match &submission.payload {
+            ExternalTaskPayload::Toolkit { request } => {
+                match self.toolkit_context_for_submission(&submission, &task, request, now) {
+                    Ok(context) => Some(context),
+                    Err(error) => {
+                        let _ = self.update_submission(submission_id, now, |submission| {
+                            submission.state = ExternalSubmissionState::Failed;
+                            submission.failure_code = Some(error.code().to_string());
+                            submission.completed_at = Some(now);
+                            Ok(())
+                        })?;
+                        self.audit(
+                            "task:execute",
+                            &submission.task_id,
+                            Verdict::Denied,
+                            &format!(
+                                "submission={}; toolkit_preflight_denied={}",
+                                submission.id,
+                                error.code()
+                            ),
+                        );
+                        return Ok(false);
+                    }
+                }
+            }
+            _ => None,
+        };
         // Durable running marker before any side effect; concurrent executors serialize on the
         // conditional update below.
         let claimed = self.store.database().write(|transaction| {
@@ -4974,7 +5151,26 @@ impl ExternalSessionService {
             }
         };
         let evidence_store = EvidenceStore::new(&self.evidence_root);
-        let output = deterministic_output(&submission.payload);
+        let output = if let (ExternalTaskPayload::Toolkit { request }, Some(_)) =
+            (&submission.payload, &toolkit_preflight)
+        {
+            let fresh = self.toolkit_context_for_submission(&submission, &task, request, now);
+            match fresh {
+                Ok(context) => {
+                    let toolkit_service = crate::toolkits::ToolkitService::new(
+                        self.store.clone(),
+                        (*self.toolkit_catalogue).clone(),
+                    );
+                    match toolkit_service.execute(&context, request, now) {
+                        Ok(result) => toolkit_result_output(&result),
+                        Err(error) => toolkit_error_output_for_toolkit_error(request, &error),
+                    }
+                }
+                Err(error) => toolkit_error_output(request, &error),
+            }
+        } else {
+            deterministic_output(&submission.payload)
+        };
         let evidence = evidence_store.record(
             &self.store,
             &submission.task_id,
@@ -5637,8 +5833,97 @@ struct DeterministicOutput {
     evidence_bytes: String,
 }
 
+fn toolkit_result_output(result: &crate::toolkits::ToolkitOperationResult) -> DeterministicOutput {
+    let mut summary = format!(
+        "toolkit {}: ok={}; added={}; removed={}; missing={}; unauthorized={}",
+        result.operation,
+        result.ok,
+        result.added.len(),
+        result.removed.len(),
+        result.missing.len(),
+        result.unauthorized.len()
+    );
+    if summary.chars().count() > 240 {
+        summary = summary.chars().take(237).collect::<String>() + "...";
+    }
+    let bytes = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".to_string());
+    let bytes = if bytes.len() > 128 * 1024 {
+        serde_json::to_string(result).unwrap_or_else(|_| "{}".to_string())
+    } else {
+        bytes
+    };
+    DeterministicOutput {
+        result_summary: summary,
+        evidence_bytes: bytes,
+    }
+}
+
+fn toolkit_error_output(
+    request: &crate::toolkits::ToolkitTaskRequest,
+    error: &ExternalSessionError,
+) -> DeterministicOutput {
+    let operation = request
+        .operation
+        .map(|operation| operation.code())
+        .unwrap_or("toolkit");
+    let value = json!({
+        "schema_version": crate::toolkits::TOOLKIT_SCHEMA_VERSION,
+        "ok": false,
+        "operation": operation,
+        "error": {"code": error.code(), "message": error.message()},
+        "content_trust": "data_only",
+        "inference_used": false,
+        "executed_tools": false,
+        "permissions_changed": false,
+        "files_changed": false,
+        "network_used": false,
+    });
+    DeterministicOutput {
+        result_summary: format!("toolkit {operation}: error {}", error.code()),
+        evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+    }
+}
+
+fn toolkit_error_output_for_toolkit_error(
+    request: &crate::toolkits::ToolkitTaskRequest,
+    error: &crate::toolkits::ToolkitError,
+) -> DeterministicOutput {
+    let operation = request
+        .operation
+        .map(|operation| operation.code())
+        .unwrap_or("toolkit");
+    let value = json!({
+        "schema_version": crate::toolkits::TOOLKIT_SCHEMA_VERSION,
+        "ok": false,
+        "operation": operation,
+        "error": {"code": error.code(), "message": error.message()},
+        "content_trust": "data_only",
+        "inference_used": false,
+        "executed_tools": false,
+        "permissions_changed": false,
+        "files_changed": false,
+        "network_used": false,
+    });
+    DeterministicOutput {
+        result_summary: format!("toolkit {operation}: error {}", error.code()),
+        evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+    }
+}
+
 fn deterministic_output(payload: &ExternalTaskPayload) -> DeterministicOutput {
     match payload {
+        ExternalTaskPayload::Toolkit { request } => {
+            let value = json!({
+                "ok": false,
+                "operation": request.operation.map(|operation| operation.code()),
+                "error": {"code": "toolkit_task_not_executed", "message": "Toolkit tasks require the external session toolkit executor."},
+                "content_trust": "data_only",
+            });
+            DeterministicOutput {
+                result_summary: "toolkit task requires session context".to_string(),
+                evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_default(),
+            }
+        }
         ExternalTaskPayload::CapabilitySummary => {
             let operations: Vec<&str> = ExternalOperation::ALL
                 .iter()
@@ -5649,9 +5934,10 @@ fn deterministic_output(payload: &ExternalTaskPayload) -> DeterministicOutput {
                 .map(|permission| permission.code())
                 .collect();
             let summary = format!(
-                "Deterministic capability summary: {} operations, {} external permissions, 2 deterministic task types.",
+                "Deterministic capability summary: {} operations, {} external permissions, {} deterministic task types.",
                 operations.len(),
-                permissions.len()
+                permissions.len(),
+                ExternalTaskType::ALL.len()
             );
             let value = json!({
                 "schema_version": EXTERNAL_SESSION_SCHEMA_VERSION,
