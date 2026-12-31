@@ -10,10 +10,16 @@ state; equivalent Workplace UI, owner CLI and MCP operations. Branch `feat/ord3-
 from integrated `main` `6e33b578`; unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip`
 and `package-lock.json` preserved and not committed.
 
-**Branch/commits.** Branch `feat/ord3-interventions` (from `main` `6e33b578`); implementation
-commits: implementation commit on `feat/ord3-interventions` (from `6e33b578`; hash, PR and hosted run recorded in the post-merge documentation record); PR PR opened from the feature branch and merged after required checks pass (references recorded after merge); hosted **Quality gates**
-verification pending on the PR revision; PR/run/merge references recorded in the post-merge documentation record. ORD.2 post-merge documentation record `6e33b578` and its successful
-post-merge **Quality gates** run `52950755400` recorded; obsolete pending-merge wording corrected.
+**Branch/commits.** Branch `feat/ord3-interventions` (from `main` `6e33b578`), commit
+`c1df37db` (ORD.3 runtime interventions/change/impact/adaptation/provenance, schema v16, MCP
+`rc_order` actions, owner CLI, Workplace UI, locales, acceptance/additional tests and
+documentation; 30 files, +10 940/−367); PR [#106](https://github.com/afrowaveltd/RCommander/pull/106),
+hosted **Quality gates** run `52972201969` success on `c1df37db` (Linux workspace and Windows
+authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped),
+merged fast-forward into `main` at `c1df37db`; branch `feat/ord3-interventions` deleted locally
+and on the remote. Documentation record commit on `main` follows. ORD.2 post-merge
+documentation record `6e33b578` and its successful post-merge **Quality gates** run
+`52950755400` recorded; obsolete pending-merge wording corrected.
 
 **Changed files.** New: `crates/rc-runtime/src/orders/interventions.rs`,
 `crates/rc-runtime/src/orders/ord3_tests.rs`, `crates/rcommander/tests/orders_ord3_cli.rs`,
@@ -27,7 +33,7 @@ post-merge **Quality gates** run `52950755400` recorded; obsolete pending-merge 
 `ImplementationPlan.md`, `ImplementationStatus.md`, `Docs/Orders-ORD2-2026-12-31.md` (ORD.2
 post-merge CI wording), this file.
 
-**Validation.** Local Windows 11 validation: `cargo fmt --all --check` exit 0; strict workspace clippy exit 0; workspace tests **98 suites / 4 931 passed / 0 failed / 45 ignored**; all-targets **84 suites / 4 908 passed / 0 failed / 45 ignored**; Windows GNU cross-check exit 0 (2m00s, cross-check only); release build exit 0 (6m37s); focused ORD.3 runtime 12/12, docs 9/9, ORD.1 5/5, household 18/18, model 3/3, UI 1/1, i18n 5/5, CLI 1/1, docs CLI 1/1, ORD.3 CLI 1/1, external MCP 12/12; locale trees byte-identical. Hosted CI pending PR verification. See `ImplementationStatus.md` and
+**Validation.** Local Windows 11 validation: `cargo fmt --all --check` exit 0; strict workspace clippy exit 0; workspace tests **98 suites / 4 931 passed / 0 failed / 45 ignored**; all-targets **84 suites / 4 908 passed / 0 failed / 45 ignored**; Windows GNU cross-check exit 0 (2m00s, cross-check only); release build exit 0 (6m37s); focused ORD.3 runtime 12/12, docs 9/9, ORD.1 5/5, household 18/18, model 3/3, UI 1/1, i18n 5/5, CLI 1/1, docs CLI 1/1, ORD.3 CLI 1/1, external MCP 12/12; locale trees byte-identical. Hosted CI: PR #106 run `52972201969` success on `c1df37db`; merged fast-forward into `main` at `c1df37db`; branch deleted locally and remotely. See `ImplementationStatus.md` and
 `Docs/Orders-ORD3-2026-12-31.md` for the recorded matrix and known limitations.
 
 **Deliverables.** Runtime intervention/change/impact/adaptation/evidence contracts and schema
