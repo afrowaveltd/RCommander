@@ -22638,7 +22638,13 @@ private profile was accessed).
   `external_sessions_mcp` order tests 2/2 (ORD.1 workspace + ORD.2
   documents/issues/conflicts/restart with four remote sessions); locale trees byte-identical.
 - Local Windows 11 validation (2026-12-31, `--locked --offline`): `cargo fmt --all --check` exit 0; clippy `--locked --offline --workspace --all-targets -- -D warnings` exit 0; workspace tests 97 suites / 4 916 passed / 0 failed / 45 ignored; all-targets 83 suites / 4 893 passed / 0 failed / 45 ignored; `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0 (cross-check only; the first `--offline` attempt needed the missing `windows_x86_64_gnu` std crate fetched with an unchanged `Cargo.lock`); release build exit 0 (5m 46s). Focused runs: `rc-runtime orders::docs::tests` 9/9, `orders::tests` 5/5, `household::tests` 18/18; `rcommander model::orders::tests` 2/2, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1, `orders_docs_cli` 1/1, `external_sessions_mcp` order tests 2/2; locale trees byte-identical.
-- Hosted GitHub CI and PR/merge record: Pending hosted Quality gates on the ORD.2 PR; recorded after the run.
+- Hosted GitHub CI (2026-12-31): PR [#105](https://github.com/afrowaveltd/RCommander/pull/105)
+  **Quality gates** run `52944800173` success on head `fc33229b` (Linux workspace — formatting,
+  authentication guard, model/tool contracts, workspace tests, clippy and release build — and
+  Windows authentication guard success; optional SFTP/UI snapshots/Windows test build jobs
+  skipped; Wallet regressions not path-triggered). PR #105 merged fast-forward into `main` at
+  `fc33229b`; branch `feat/ord2-documents` deleted locally and on the remote. A post-merge
+  documentation record commit follows on `main`.
 - Documentation: `Docs/Orders-ORD2-2026-12-31.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`,
