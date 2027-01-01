@@ -1,3 +1,68 @@
+# 2027-01-01 — CORE.UX.2 handoff (copy and move that survive interruptions)
+
+**Goal.** Implement, test and deliver CORE.UX.2 from the owner order: durable resumable copy/move
+usable from both panels with AI disabled; confirm and fix shared-layer safety findings; prove the
+five end-to-end scenario groups; benchmark before tuning; parity/gap record; PR/CI/merge.
+
+**Branch / commits.** `feat/core-ux-2` from `main` `966b9bd6`:
+- `66dfc0b0` `fix(fileops): harden shared copy/move publication, verification and cleanup`
+- `a5cd13ee` `feat(coreux): durable resumable copy and move queue with shared foreground, background and API path`
+- documentation commit follows (COREUX2 report, plan/status/handoff, File operations help).
+
+**Changed files / new modules.** `crates/rc-core/src/{ops.rs,error.rs}`;
+`crates/rc-runtime/src/file_transfers.rs` + `file_transfers/tests.rs`, `lib.rs`,
+`session_store.rs` (schema 20 additive tables `file_transfer_jobs`, `file_transfer_items`),
+`mailbox/tests.rs`; `crates/rcommander/src/model/file_transfers.rs`, `model/{commands,dialogs,mod}.rs`,
+`ui/{dialogs,transfer_window}.rs`; tests `core_ux_acceptance.rs`, `native_workflow.rs`,
+`no_ai_file_manager.rs`; both EN/CS/AR locale trees; docs
+`Docs/COREUX2-2027-01-01.md`, `Docs/File operations/en.md`, `ImplementationPlan.md`,
+`ImplementationStatus.md`, `DevelopmentHandoff.md`.
+
+**Key decisions.** Existing profile `session.sqlite3` and sealed JSON record/digest pattern reused
+(schema v20 additive), not a second store; one shared planning/execution path for all callers;
+workers off GUI thread; per-item continuation with bounded retries and explicit exception groups;
+pause classification on destination loss/full space/media failure, independent jobs continue;
+same-volume rename retained, copy-verify-publish-then-remove only for genuine cross-device errors;
+source tree cleanup only after complete enumeration, unchanged fingerprint and verified tree
+equality, skipped/failed/new children preserve source; publication marker plus persisted stage/
+backup evidence recovers cleanup without recopy and reports both copies on cleanup failure;
+destination identity = volume identity + directory identity; atomic revision-checked resume claim;
+stale/denied cancellation refused; reviewed bulk actions never rerun successes; transfer manager
+shows grouped exceptions and completed history; AI remains optional. New CLI/MCP queue commands were
+not added (explicit gap for global parity audit); no new grants; WOPS/remote preview/AI memory
+remain separate.
+
+**Verification.** Windows 11, stable Rust 1.99, isolated temporary profiles, `--offline --locked`:
+  - `cargo fmt --all --check` — exit 0.
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` — exit 0.
+  - `cargo test --offline --locked --workspace` — exit 0: 101 suites, 5 015 passed, 0 failed,
+    46 ignored (45 existing + 1 new ignored benchmark).
+  - `cargo test --offline --locked --workspace --all-targets` — exit 0: 87 suites, 4 992 passed,
+    0 failed, 46 ignored.
+  - `cargo check --offline --locked --workspace --target x86_64-pc-windows-gnu` — exit 0 (1m50s).
+  - `cargo build --offline --locked --workspace --release` — exit 0 (7m09s).
+  - Focused: `rc-runtime file_transfers::tests` 16 passed, 1 ignored benchmark (plus 1 separate
+    manual benchmark run passed); `core_ux_acceptance` 2/2; `native_workflow` 4/4;
+    `no_ai_file_manager` 9/9; `i18n_keys` 7/7; both locale trees byte-identical; model
+    background transfer tests 4/4; model failing-background test 1/1; existing
+    `ui::transfer_window` tests pass.
+  - Release GUI startup smoke: answered: process alive and Responding, title `RCommander - C:/Users/mukwano | C:/Users/mukwano`, isolated profile created `session.sqlite3`, `settings.toml`, household/recovery files; no manual button click-through performed
+
+**Known risks / unverified.** Warm-cache benchmark numbers; many-small-file queue overhead (~2× vs
+direct loop) is a recorded optimization follow-up; no buffer/concurrency tuning performed; USB
+removal, network loss, HDD same-spindle and physically substituted volume were simulated via fault/
+identity injection rather than real hardware; no full manual GUI click-through/RTL screenshot pass;
+narrow crash window after file publication before success record surfaces collision/target-changed
+review; incomplete file restarts from zero; directory enumeration retry re-plans after readable.
+CORE.UX.1 review items remain in Docs/COREUX1-2027-01-01.md.
+
+**Integration / CI.** Hosted CI will run on the pushed `feat/core-ux-2` PR head; the run id, merge commit and post-merge `main` verification are recorded in the post-merge status entry and the closing Czech report (same pattern as CORE.UX.1).
+
+**Next recommended step.** Owner review of the transfer manager screens and a short real-hardware
+optional check (USB removal / HDD / network) if approved; then the remaining CORE.UX slices
+(global parity audit including CLI/MCP queue controls, local AI memory diagnostics) rather than
+declaring CORE.UX complete.
+
 # 2027-01-01 — Workplace operations backlog and CORE.UX.1 review
 
 [PR #110](https://github.com/afrowaveltd/RCommander/pull/110) is on main at `2e5dc09f`.

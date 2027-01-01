@@ -116,7 +116,7 @@ fn cursor_path(model: &Model, side: Side) -> Option<PathBuf> {
 /// Wait for the background transfers the model schedules, exactly as the window does.
 fn settle_transfers(model: &mut Model) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !model.transfers.is_empty() {
+    while model.has_active_transfers() {
         assert!(Instant::now() < deadline, "the transfer finished");
         model.poll_transfers();
         std::thread::sleep(Duration::from_millis(2));

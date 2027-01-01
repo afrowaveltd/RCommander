@@ -7,7 +7,7 @@
 use crate::model::dialogs::SearchHit;
 use crate::model::dialogs::*;
 use crate::model::{CommandOutcome, Model, Side, ViewMode};
-use crate::ops_runner::{OpKind, OpResult};
+
 use rc_core::entry::Entry;
 use rc_core::error::CoreError;
 use rc_core::keymap::Shortcut;
@@ -1223,50 +1223,11 @@ impl Model {
 
     // ----- resolved operations (used by dialogs and tests) ------------
 
-    /// Run a copy/move described by the transfer dialog.
+    /// Run a copy/move described by the transfer dialog. This synchronous entry point is used by
+    /// CLI/MCP-style callers and tests; the GUI uses the same durable queue through background
+    /// workers so I/O never runs on the UI thread.
     pub fn run_transfer(&mut self, state: &TransferDialogState) -> CommandOutcome {
-        let destination = PathBuf::from(state.destination.trim());
-        let mut options = TransferOptions {
-            overwrite: state.overwrite,
-            preserve_times: state.preserve_times,
-            ..Default::default()
-        };
-        if state.ask_overwrite {
-            options.overwrite = OverwriteMode::Skip;
-        }
-        let cancel = CancelToken::new();
-        let mut files = 0u64;
-        let mut failures: Vec<String> = Vec::new();
-        for source in &state.sources {
-            let src = PathBuf::from(source);
-            let name = src
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let target = destination.join(&name);
-            let result = if state.move_it {
-                ops::move_path(&src, &target, &options, &cancel)
-            } else {
-                ops::copy(&src, &target, &options, &cancel, None)
-            };
-            match result {
-                Ok(outcome) => files += outcome.files.max(1),
-                Err(e) if e.is_cancelled() => break,
-                Err(e) => failures.push(format!("{name}: {e}")),
-            }
-        }
-        self.close_dialogs();
-        if self.settings.behavior.refresh_after_operation {
-            self.refresh_all();
-        }
-        if failures.is_empty() {
-            self.report(self.tf("status.done", &[("count", &files.to_string())]));
-            CommandOutcome::Ok
-        } else {
-            let message = failures.join("; ");
-            self.report_error(&message);
-            CommandOutcome::Failed(message)
-        }
+        self.run_transfer_durable(state)
     }
 
     /// Run a delete described by the delete dialog.
@@ -1623,32 +1584,7 @@ impl Model {
 
     // ----- background operations -------------------------------------
 
-    /// Start a copy or move in the background and return the job id.
-    ///
-    /// The job is then advanced by [`Model::poll_transfers`], so the UI keeps
-    /// running while gigabytes are copied.
-    pub fn start_transfer(&mut self, state: &TransferDialogState) -> Option<u64> {
-        if state.validate().is_err() {
-            return None;
-        }
-        let id = self.next_job_id;
-        self.next_job_id += 1;
-        let sources: Vec<PathBuf> = state.sources.iter().map(PathBuf::from).collect();
-        let destination = PathBuf::from(state.destination.trim());
-        let kind = if state.move_it {
-            OpKind::Move
-        } else {
-            OpKind::Copy
-        };
-        let handle =
-            crate::ops_runner::spawn_transfer(id, kind, sources, destination, state.overwrite);
-        self.transfers.push(handle);
-        self.close_dialogs();
-        self.report(self.t("status.copying"));
-        Some(id)
-    }
-
-    /// Start a delete in the background.
+    /// Start a delete in the background (existing OpHandle worker path).
     pub fn start_delete(&mut self, state: &DeleteState) -> u64 {
         let id = self.next_job_id;
         self.next_job_id += 1;
@@ -1657,82 +1593,6 @@ impl Model {
             .push(crate::ops_runner::spawn_delete(id, targets));
         self.close_dialogs();
         id
-    }
-
-    /// Advance the running jobs and drop the finished ones. Returns true while
-    /// at least one job is still running.
-    pub fn poll_transfers(&mut self) -> bool {
-        let mut finished: Vec<OpResult> = Vec::new();
-        for handle in self.transfers.iter_mut() {
-            if !handle.poll() {
-                finished.push(handle.result.clone().unwrap_or(OpResult::Cancelled));
-            }
-        }
-        self.transfers.retain(|handle| !handle.is_finished());
-        let mut refresh = false;
-        for result in finished {
-            match result {
-                OpResult::Finished { files, bytes } => {
-                    let text = format!(
-                        "{} ({})",
-                        self.t("status.done"),
-                        rc_core::format::format_size_bytes(bytes)
-                    );
-                    self.report(text);
-                    let _ = files;
-                    refresh = true;
-                }
-                OpResult::Cancelled => {
-                    self.report(self.t("status.cancelled"));
-                    refresh = true;
-                }
-                OpResult::Failed(message) => self.report_error(message),
-            }
-        }
-        if refresh && self.settings.behavior.refresh_after_operation {
-            self.refresh_all();
-        }
-        !self.transfers.is_empty()
-    }
-
-    /// Cancel one operation by its job id.
-    pub fn cancel_transfer(&mut self, id: u64) -> bool {
-        match self.transfers.iter().find(|handle| handle.id == id) {
-            Some(handle) => {
-                handle.cancel();
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Cancel every running operation.
-    pub fn cancel_transfers(&mut self) {
-        for handle in self.transfers.iter() {
-            handle.cancel();
-        }
-    }
-
-    /// Aggregate progress of the running jobs: (fraction 0..1, current file).
-    pub fn transfer_progress(&self) -> Option<(f32, String)> {
-        if self.transfers.is_empty() {
-            return None;
-        }
-        let total: f32 = self.transfers.iter().map(|h| h.progress.fraction()).sum();
-        let fraction = total / self.transfers.len() as f32;
-        let current = self.transfers.iter().find_map(|h| {
-            if h.progress.current_file.is_empty() {
-                None
-            } else {
-                Some(h.progress.current_file.clone())
-            }
-        });
-        Some((fraction, current.unwrap_or_default()))
-    }
-
-    /// True while a background operation runs.
-    pub fn is_busy(&self) -> bool {
-        !self.transfers.is_empty()
     }
 
     // ----- clipboard and layout toggles -------------------------------

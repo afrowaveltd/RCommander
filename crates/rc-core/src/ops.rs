@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Shared cancellation flag.
+/// Shared cancellation and pause flag. Workers consult it between chunks and items so a paused
+/// job stops writing promptly without losing its place; cancellation is distinct from pausing.
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken {
     flag: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl CancelToken {
@@ -33,6 +35,30 @@ impl CancelToken {
     pub fn check(&self) -> CoreResult<()> {
         if self.is_cancelled() {
             Err(CoreError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Check cancellation and pause. A paused worker returns `CoreError::Paused` at the next
+    /// chunk boundary so it stops writing promptly and releases its worker slot instead of
+    /// blocking; resuming starts a fresh worker from the last persisted item boundary.
+    pub fn checkpoint(&self) -> CoreResult<()> {
+        self.check()?;
+        if self.is_paused() {
+            Err(CoreError::Paused)
         } else {
             Ok(())
         }
@@ -65,7 +91,8 @@ impl Progress {
 }
 
 /// What to do when the destination already exists.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OverwriteMode {
     /// Fail with [`CoreError::Invalid`].
     #[default]
@@ -80,6 +107,32 @@ pub enum OverwriteMode {
     Append,
 }
 
+/// Deterministic fault injection for tests. Never set by the UI or normal callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferFault {
+    /// Corrupt the staged bytes before verification re-reads them.
+    CorruptWrittenData,
+    /// Fail the flush/sync step of the staged file.
+    FailFlush,
+    /// Fail publication of the staged replacement.
+    FailPublish,
+    /// Treat a same-volume rename as a genuine cross-device move.
+    ForceCrossDevice,
+    /// Fail removal of the source after publication (cleanup failure).
+    FailSourceCleanup,
+    /// Add an extra child to a source directory while its move is in progress.
+    AddSourceChildDuringMove,
+    /// Simulate insufficient destination space during the next write.
+    InsufficientSpace,
+    /// Simulate a suspected media error during the next write.
+    MediaError,
+    /// Simulate a disappeared destination during the next write.
+    DestinationLost,
+    /// Simulate a directory enumeration failure while planning a nested directory.
+    DirectoryReadError,
+}
+
 /// Options shared by copy and move.
 #[derive(Clone, Debug)]
 pub struct TransferOptions {
@@ -92,8 +145,19 @@ pub struct TransferOptions {
     pub keep_symlinks: bool,
     /// Copy unix permission bits.
     pub preserve_permissions: bool,
-    /// Pass an overwrite decision hook (used by the UI to ask the user).
+    /// Previously a UI overwrite hook. Kept for compatibility; `Fail` is the honest default when
+    /// no explicit overwrite mode was chosen.
     pub confirm_overwrite: bool,
+    /// Re-read and compare the written content with the source before publishing it.
+    pub verify: bool,
+    /// Copy buffer size in bytes.
+    pub buffer_size: usize,
+    /// Optional pacing limit for staged writes.
+    pub rate_limit_bytes_per_sec: Option<u64>,
+    /// Test-only fault injection.
+    pub fault: Option<TransferFault>,
+    /// Test-only: simulate a genuine cross-device move even on the same volume.
+    pub force_cross_device: bool,
 }
 
 impl Default for TransferOptions {
@@ -105,8 +169,21 @@ impl Default for TransferOptions {
             keep_symlinks: true,
             preserve_permissions: true,
             confirm_overwrite: false,
+            verify: false,
+            buffer_size: 256 * 1024,
+            rate_limit_bytes_per_sec: None,
+            fault: None,
+            force_cross_device: false,
         }
     }
+}
+
+/// A per-item failure retained while healthy siblings continue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferFailure {
+    pub path: PathBuf,
+    pub code: &'static str,
+    pub message: String,
 }
 
 /// Summary of a completed transfer.
@@ -118,6 +195,10 @@ pub struct TransferOutcome {
     pub skipped: u64,
     /// Destination paths that were written, in completion order.
     pub written: Vec<PathBuf>,
+    /// Recoverable per-item failures discovered while healthy siblings continued.
+    pub failures: Vec<TransferFailure>,
+    /// Non-fatal metadata warnings (for example a preserved time could not be applied).
+    pub warnings: Vec<String>,
 }
 
 type ProgressFn<'a> = dyn FnMut(&Progress) + 'a;
@@ -131,10 +212,7 @@ pub fn measure(path: &Path, cancel: &CancelToken) -> CoreResult<(u64, u64)> {
         let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
         for item in rd {
             cancel.check()?;
-            let item = match item {
-                Ok(i) => i,
-                Err(_) => continue,
-            };
+            let item = item.map_err(|e| CoreError::io(path, e))?;
             let (b, f) = measure(&item.path(), cancel)?;
             bytes += b;
             files += f;
@@ -148,6 +226,10 @@ pub fn measure(path: &Path, cancel: &CancelToken) -> CoreResult<(u64, u64)> {
 }
 
 /// Copy a single path (file, symlink or directory tree) to `dest`.
+///
+/// Nested per-item failures are collected in [`TransferOutcome::failures`] while healthy
+/// siblings continue; a failure of the root item itself is returned as an error. A cancelled
+/// operation removes only a new destination root it created, and never touches an existing one.
 pub fn copy(
     src: &Path,
     dest: &Path,
@@ -155,16 +237,28 @@ pub fn copy(
     cancel: &CancelToken,
     progress: Option<&mut ProgressFn<'_>>,
 ) -> CoreResult<TransferOutcome> {
-    // A cancelled copy must not leave a destination it created. An existing destination is never
-    // touched here: only the operation's own new root is removed.
-    let dest_existed = fs::symlink_metadata(dest).is_ok();
+    cancel.checkpoint()?;
+    if same_file(src, dest) {
+        return Err(CoreError::Invalid(format!(
+            "source and destination are the same file: {}",
+            src.display()
+        )));
+    }
+    if destination_inside_source(src, dest)? {
+        return Err(CoreError::Invalid(format!(
+            "destination {} is inside source directory {}",
+            dest.display(),
+            src.display()
+        )));
+    }
+    let dest_existed = path_exists(dest);
     let mut outcome = TransferOutcome::default();
     let mut progress = progress;
     match copy_inner(src, dest, opts, cancel, &mut outcome, &mut progress) {
         Ok(()) => Ok(outcome),
         Err(error) => {
-            if !dest_existed && error.is_cancelled() {
-                let _ = remove_path_if_exists(dest);
+            if !dest_existed && (error.is_cancelled() || error.is_paused()) {
+                let _ = remove_created_root(dest);
             }
             Err(error)
         }
@@ -179,12 +273,12 @@ fn copy_inner(
     outcome: &mut TransferOutcome,
     progress: &mut Option<&mut ProgressFn<'_>>,
 ) -> CoreResult<()> {
-    cancel.check()?;
+    cancel.checkpoint()?;
     let md = fs::symlink_metadata(src).map_err(|e| CoreError::io(src, e))?;
     let ft = md.file_type();
 
     if ft.is_symlink() && opts.keep_symlinks {
-        if dest.exists() {
+        if path_exists(dest) {
             match opts.overwrite {
                 OverwriteMode::Skip => {
                     outcome.skipped += 1;
@@ -193,14 +287,12 @@ fn copy_inner(
                 OverwriteMode::Fail => return Err(exists_error(dest)),
                 OverwriteMode::Rename => {
                     let renamed = unique_name(dest);
-                    return symlink_copy(src, &renamed, outcome, progress);
+                    return symlink_copy_atomic(src, &renamed, opts, cancel, outcome, progress);
                 }
-                OverwriteMode::Overwrite | OverwriteMode::Append => {
-                    remove_path_if_exists(dest)?;
-                }
+                OverwriteMode::Overwrite | OverwriteMode::Append => {}
             }
         }
-        return symlink_copy(src, dest, outcome, progress);
+        return symlink_copy_atomic(src, dest, opts, cancel, outcome, progress);
     }
 
     if ft.is_dir() {
@@ -210,19 +302,46 @@ fn copy_inner(
                 src.display()
             )));
         }
-        if !dest.exists() {
+        if path_exists(dest) {
+            let dest_md = fs::symlink_metadata(dest).map_err(|e| CoreError::io(dest, e))?;
+            if !dest_md.is_dir() {
+                return Err(CoreError::Invalid(format!(
+                    "destination {} exists and is not a directory",
+                    dest.display()
+                )));
+            }
+        } else {
             fs::create_dir_all(dest).map_err(|e| CoreError::io(dest, e))?;
             outcome.dirs += 1;
         }
-        for item in fs::read_dir(src).map_err(|e| CoreError::io(src, e))? {
-            cancel.check()?;
+        let rd = fs::read_dir(src).map_err(|e| CoreError::io(src, e))?;
+        for item in rd {
+            cancel.checkpoint()?;
             let item = match item {
-                Ok(i) => i,
-                Err(_) => continue,
+                Ok(item) => item,
+                Err(error) => {
+                    outcome.failures.push(TransferFailure {
+                        path: src.to_path_buf(),
+                        code: "directory_read_error",
+                        message: CoreError::io(src, error).to_string(),
+                    });
+                    continue;
+                }
             };
             let name = item.file_name();
+            let child_src = item.path();
             let child_dest = dest.join(&name);
-            copy_inner(&item.path(), &child_dest, opts, cancel, outcome, progress)?;
+            if let Err(error) = copy_inner(&child_src, &child_dest, opts, cancel, outcome, progress)
+            {
+                if error.is_cancelled() {
+                    return Err(error);
+                }
+                outcome.failures.push(TransferFailure {
+                    path: child_src,
+                    code: failure_code(&error),
+                    message: error.to_string(),
+                });
+            }
         }
         return Ok(());
     }
@@ -236,7 +355,7 @@ fn copy_inner(
     }
     let mut dest_path = dest.to_path_buf();
     let mut mode = opts.overwrite;
-    if dest_path.exists() {
+    if path_exists(&dest_path) {
         match mode {
             OverwriteMode::Skip => {
                 outcome.skipped += 1;
@@ -256,122 +375,568 @@ fn copy_inner(
     {
         fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
     }
-    let copied = if mode == OverwriteMode::Append {
-        append_file(src, &dest_path, cancel, progress, outcome)?
+    if mode == OverwriteMode::Append {
+        let (copied, warnings) =
+            append_file_atomic(src, &dest_path, opts, cancel, progress, outcome)?;
+        outcome.warnings.extend(warnings);
+        outcome.bytes += copied;
     } else {
-        copy_file(src, &dest_path, cancel, progress, outcome)?
-    };
-    if opts.preserve_times
-        && let Ok(md) = fs::metadata(src)
-        && let Ok(mtime) = md.modified()
-    {
-        let _ = set_mtime(&dest_path, mtime);
+        let copied = copy_file_atomic(src, &dest_path, opts, cancel, progress, outcome)?;
+        outcome.bytes += copied;
     }
-    if opts.preserve_permissions
-        && let Ok(md) = fs::metadata(src)
-    {
-        let _ = fs::set_permissions(&dest_path, md.permissions());
-    }
-    outcome.bytes += copied;
     outcome.files += 1;
     outcome.written.push(dest_path);
     Ok(())
 }
 
-fn copy_file(
+struct StagedMetadata {
+    modified: Option<std::time::SystemTime>,
+    permissions: Option<fs::Permissions>,
+}
+
+fn metadata_to_preserve(src: &Path, opts: &TransferOptions) -> StagedMetadata {
+    let md = match fs::metadata(src) {
+        Ok(md) => md,
+        Err(_) => {
+            return StagedMetadata {
+                modified: None,
+                permissions: None,
+            };
+        }
+    };
+    StagedMetadata {
+        modified: if opts.preserve_times {
+            md.modified().ok()
+        } else {
+            None
+        },
+        permissions: if opts.preserve_permissions {
+            Some(md.permissions())
+        } else {
+            None
+        },
+    }
+}
+
+fn apply_staged_metadata(path: &Path, meta: &StagedMetadata, warnings: &mut Vec<String>) {
+    if let Some(mtime) = meta.modified
+        && let Err(error) = set_mtime(path, mtime)
+    {
+        warnings.push(format!(
+            "could not preserve modification time on {}: {error}",
+            path.display()
+        ));
+    }
+    if let Some(permissions) = &meta.permissions
+        && let Err(error) = fs::set_permissions(path, permissions.clone())
+    {
+        warnings.push(format!(
+            "could not preserve permissions on {}: {error}",
+            path.display()
+        ));
+    }
+}
+
+fn temp_sibling(dest: &Path, tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let serial = COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "transfer".to_string());
+    parent.join(format!(
+        ".{name}.rcux-{tag}-{}-{serial}",
+        std::process::id()
+    ))
+}
+
+/// Safely replace `dest` with `stage`, preserving the previous destination if publication
+/// fails. When the caller supplies a persisted `backup_path`, it is used so a crash between the
+/// backup rename and publication can be recovered by the durable transfer job.
+pub fn publish_staged(
+    stage: &Path,
+    dest: &Path,
+    opts: &TransferOptions,
+    backup_path: Option<&Path>,
+) -> CoreResult<Option<String>> {
+    if opts.fault == Some(TransferFault::FailPublish) {
+        let _ = remove_path_if_exists(stage);
+        return Err(CoreError::io(
+            dest,
+            std::io::Error::other("injected publication failure"),
+        ));
+    }
+    let existing = path_exists(dest);
+    if existing && matches!(opts.overwrite, OverwriteMode::Fail | OverwriteMode::Skip) {
+        let _ = remove_path_if_exists(stage);
+        return Err(exists_error(dest));
+    }
+    if !existing && matches!(opts.overwrite, OverwriteMode::Fail | OverwriteMode::Skip) {
+        // Atomic no-clobber publication for create/rename modes: a competing job cannot be
+        // silently overwritten between the plan-time check and publication.
+        match fs::hard_link(stage, dest) {
+            Ok(()) => {
+                let _ = remove_path_if_exists(stage);
+                return Ok(None);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = remove_path_if_exists(stage);
+                return Err(exists_error(dest));
+            }
+            Err(_) => {}
+        }
+        if path_exists(dest) {
+            let _ = remove_path_if_exists(stage);
+            return Err(exists_error(dest));
+        }
+    }
+    let backup = if existing {
+        let backup = backup_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| temp_sibling(dest, "bak"));
+        if path_exists(&backup) {
+            let _ = remove_path_if_exists(stage);
+            return Err(CoreError::Invalid(format!(
+                "stale backup path {} already exists; refusing to overwrite evidence",
+                backup.display()
+            )));
+        }
+        if let Err(error) = fs::rename(dest, &backup) {
+            let _ = remove_path_if_exists(stage);
+            return Err(CoreError::io(dest, error));
+        }
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(stage, dest) {
+        if let Some(backup) = &backup {
+            let _ = fs::rename(backup, dest);
+        }
+        let _ = remove_path_if_exists(stage);
+        return Err(CoreError::io(dest, error));
+    }
+    let mut warning = None;
+    if let Some(backup) = backup
+        && let Err(error) = remove_path_if_exists(&backup)
+    {
+        warning = Some(format!(
+            "could not remove previous destination backup {}: {error}",
+            backup.display()
+        ));
+    }
+    Ok(warning)
+}
+
+fn copy_file_atomic(
     src: &Path,
     dest: &Path,
+    opts: &TransferOptions,
     cancel: &CancelToken,
     progress: &mut Option<&mut ProgressFn<'_>>,
     outcome: &mut TransferOutcome,
 ) -> CoreResult<u64> {
-    let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
-    let mut output = fs::File::create(dest).map_err(|e| CoreError::io(dest, e))?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut written = 0u64;
-    loop {
-        cancel.check()?;
-        let n = input.read(&mut buf).map_err(|e| CoreError::io(src, e))?;
-        if n == 0 {
-            break;
-        }
-        output
-            .write_all(&buf[..n])
-            .map_err(|e| CoreError::io(dest, e))?;
-        written += n as u64;
-        outcome.bytes += n as u64;
-        if let Some(cb) = progress {
-            cb(&Progress {
-                bytes_done: written,
-                current: src.to_path_buf(),
-                ..Progress::default()
-            });
-        }
-    }
-    output.flush().ok();
-    Ok(written)
+    let stage = temp_sibling(dest, "tmp");
+    let backup = temp_sibling(dest, "bak");
+    let mut warnings = Vec::new();
+    let copied = copy_file_with_staging(
+        src,
+        dest,
+        &stage,
+        &backup,
+        opts,
+        cancel,
+        progress,
+        &mut warnings,
+    )?;
+    outcome.warnings.extend(warnings);
+    Ok(copied)
 }
 
-fn append_file(
+/// Copy one regular file through caller-owned stage/backup paths. The durable transfer queue
+/// generates and persists these paths itself so interrupted jobs can clean only proven
+/// job-owned temporary data and recover a backup safely.
+#[allow(clippy::too_many_arguments)]
+pub fn copy_file_with_staging(
     src: &Path,
     dest: &Path,
+    stage: &Path,
+    backup: &Path,
+    opts: &TransferOptions,
     cancel: &CancelToken,
     progress: &mut Option<&mut ProgressFn<'_>>,
-    _outcome: &mut TransferOutcome,
+    warnings: &mut Vec<String>,
 ) -> CoreResult<u64> {
+    use std::io::{Seek, SeekFrom};
     let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
+    if let Err(error) = remove_path_if_exists(stage) {
+        let _ = error;
+    }
     let mut output = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(dest)
-        .map_err(|e| CoreError::io(dest, e))?;
-    let mut buf = vec![0u8; 256 * 1024];
+        .write(true)
+        .create_new(true)
+        .open(stage)
+        .map_err(|e| CoreError::io(stage, e))?;
+    let buffer_size = opts.buffer_size.max(1);
+    let mut buf = vec![0u8; buffer_size];
     let mut written = 0u64;
-    loop {
-        cancel.check()?;
-        let n = input.read(&mut buf).map_err(|e| CoreError::io(src, e))?;
-        if n == 0 {
-            break;
+    let started = std::time::Instant::now();
+    let write_result: CoreResult<()> = (|| {
+        loop {
+            cancel.checkpoint()?;
+            if let Some(fault) = opts.fault {
+                fault_write_error(fault, dest)?;
+            }
+            let n = input.read(&mut buf).map_err(|e| CoreError::io(src, e))?;
+            if n == 0 {
+                break;
+            }
+            output
+                .write_all(&buf[..n])
+                .map_err(|e| CoreError::io(dest, e))?;
+            written += n as u64;
+            if let Some(cb) = progress {
+                cb(&Progress {
+                    bytes_done: written,
+                    current: src.to_path_buf(),
+                    ..Progress::default()
+                });
+            }
+            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
+                pace_rate(written, limit, started, cancel)?;
+            }
         }
-        output
-            .write_all(&buf[..n])
-            .map_err(|e| CoreError::io(dest, e))?;
-        written += n as u64;
-        if let Some(cb) = progress {
-            cb(&Progress {
-                bytes_done: written,
-                current: src.to_path_buf(),
-                ..Progress::default()
-            });
+        if opts.fault == Some(TransferFault::CorruptWrittenData) {
+            output.sync_all().map_err(|e| CoreError::io(dest, e))?;
+            output
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| CoreError::io(dest, e))?;
+            let mut first = [0u8; 1];
+            let mut probe = fs::File::open(stage).map_err(|e| CoreError::io(stage, e))?;
+            probe
+                .read_exact(&mut first)
+                .map_err(|e| CoreError::io(stage, e))?;
+            first[0] ^= 0xFF;
+            output
+                .write_all(&first)
+                .map_err(|e| CoreError::io(dest, e))?;
         }
+        if opts.fault == Some(TransferFault::FailFlush) {
+            return Err(CoreError::io(
+                dest,
+                std::io::Error::other("injected flush failure"),
+            ));
+        }
+        output.flush().map_err(|e| CoreError::io(dest, e))?;
+        output.sync_all().map_err(|e| CoreError::io(dest, e))?;
+        Ok(())
+    })();
+    drop(output);
+    if let Err(error) = write_result {
+        let _ = remove_path_if_exists(stage);
+        return Err(error);
+    }
+    drop(input);
+    if opts.verify
+        && let Err(error) = verify_same_contents(src, stage)
+    {
+        let _ = remove_path_if_exists(stage);
+        return Err(error);
+    }
+    let meta = metadata_to_preserve(src, opts);
+    apply_staged_metadata(stage, &meta, warnings);
+    let publish_warning = match publish_staged(stage, dest, opts, Some(backup)) {
+        Ok(warning) => warning,
+        Err(error) => {
+            let _ = remove_path_if_exists(stage);
+            return Err(error);
+        }
+    };
+    if let Some(warning) = publish_warning {
+        warnings.push(warning);
     }
     Ok(written)
 }
 
-fn symlink_copy(
+fn append_file_atomic(
     src: &Path,
     dest: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+    progress: &mut Option<&mut ProgressFn<'_>>,
+    outcome: &mut TransferOutcome,
+) -> CoreResult<(u64, Vec<String>)> {
+    let stage = temp_sibling(dest, "tmp");
+    let backup = temp_sibling(dest, "bak");
+    let mut warnings = Vec::new();
+    let copied = append_file_with_staging(
+        src,
+        dest,
+        &stage,
+        &backup,
+        opts,
+        cancel,
+        progress,
+        &mut warnings,
+    )?;
+    outcome.warnings.extend(warnings.clone());
+    Ok((copied, warnings))
+}
+
+/// Append through a staged full-content replacement so failure or cancellation preserves the
+/// original destination and a crash never produces a blindly replayed partial append.
+#[allow(clippy::too_many_arguments)]
+pub fn append_file_with_staging(
+    src: &Path,
+    dest: &Path,
+    stage: &Path,
+    backup: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+    progress: &mut Option<&mut ProgressFn<'_>>,
+    warnings: &mut Vec<String>,
+) -> CoreResult<u64> {
+    let _ = remove_path_if_exists(stage);
+    let mut stage_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage)
+        .map_err(|e| CoreError::io(stage, e))?;
+    let mut existing_bytes = 0u64;
+    if path_exists(dest) {
+        let mut existing = fs::File::open(dest).map_err(|e| CoreError::io(dest, e))?;
+        let mut buf = vec![0u8; opts.buffer_size.max(1)];
+        loop {
+            cancel.checkpoint()?;
+            let n = existing
+                .read(&mut buf)
+                .map_err(|e| CoreError::io(dest, e))?;
+            if n == 0 {
+                break;
+            }
+            stage_file
+                .write_all(&buf[..n])
+                .map_err(|e| CoreError::io(stage, e))?;
+            existing_bytes += n as u64;
+        }
+    }
+    let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
+    let mut buf = vec![0u8; opts.buffer_size.max(1)];
+    let mut written = 0u64;
+    let started = std::time::Instant::now();
+    let write_result: CoreResult<()> = (|| {
+        loop {
+            cancel.checkpoint()?;
+            if let Some(fault) = opts.fault {
+                fault_write_error(fault, dest)?;
+            }
+            let n = input.read(&mut buf).map_err(|e| CoreError::io(src, e))?;
+            if n == 0 {
+                break;
+            }
+            stage_file
+                .write_all(&buf[..n])
+                .map_err(|e| CoreError::io(dest, e))?;
+            written += n as u64;
+            if let Some(cb) = progress {
+                cb(&Progress {
+                    bytes_done: written,
+                    current: src.to_path_buf(),
+                    ..Progress::default()
+                });
+            }
+            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
+                pace_rate(written, limit, started, cancel)?;
+            }
+        }
+        if opts.fault == Some(TransferFault::CorruptWrittenData) {
+            use std::io::{Seek, SeekFrom};
+            stage_file.sync_all().map_err(|e| CoreError::io(dest, e))?;
+            stage_file
+                .seek(SeekFrom::Start(existing_bytes))
+                .map_err(|e| CoreError::io(dest, e))?;
+            stage_file
+                .write_all(&[0xFF])
+                .map_err(|e| CoreError::io(dest, e))?;
+        }
+        if opts.fault == Some(TransferFault::FailFlush) {
+            return Err(CoreError::io(
+                dest,
+                std::io::Error::other("injected flush failure"),
+            ));
+        }
+        stage_file.flush().map_err(|e| CoreError::io(dest, e))?;
+        stage_file.sync_all().map_err(|e| CoreError::io(dest, e))?;
+        Ok(())
+    })();
+    drop(stage_file);
+    drop(input);
+    if let Err(error) = write_result {
+        let _ = remove_path_if_exists(stage);
+        return Err(error);
+    }
+    if opts.verify
+        && let Err(error) = verify_append_stage(dest, src, stage)
+    {
+        let _ = remove_path_if_exists(stage);
+        return Err(error);
+    }
+    let meta = metadata_to_preserve(src, opts);
+    apply_staged_metadata(stage, &meta, warnings);
+    let publish_warning = match publish_staged(stage, dest, opts, Some(backup)) {
+        Ok(warning) => warning,
+        Err(error) => {
+            let _ = remove_path_if_exists(stage);
+            return Err(error);
+        }
+    };
+    if let Some(warning) = publish_warning {
+        warnings.push(warning);
+    }
+    Ok(written)
+}
+
+fn fault_write_error(fault: TransferFault, dest: &Path) -> CoreResult<()> {
+    match fault {
+        TransferFault::InsufficientSpace => {
+            #[cfg(windows)]
+            let raw = 112;
+            #[cfg(not(windows))]
+            let raw = 28;
+            Err(CoreError::io(dest, std::io::Error::from_raw_os_error(raw)))
+        }
+        TransferFault::MediaError => {
+            #[cfg(windows)]
+            let raw = 19;
+            #[cfg(not(windows))]
+            let raw = 5;
+            Err(CoreError::io(dest, std::io::Error::from_raw_os_error(raw)))
+        }
+        TransferFault::DestinationLost => Err(CoreError::io(
+            dest,
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn pace_rate(
+    written: u64,
+    limit: u64,
+    started: std::time::Instant,
+    cancel: &CancelToken,
+) -> CoreResult<()> {
+    let expected = std::time::Duration::from_secs_f64(written as f64 / limit as f64);
+    loop {
+        cancel.checkpoint()?;
+        let now = started.elapsed();
+        if now >= expected {
+            return Ok(());
+        }
+        let remaining = expected - now;
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+    }
+}
+
+fn verify_same_contents(left: &Path, right: &Path) -> CoreResult<()> {
+    let left_md = fs::metadata(left).map_err(|e| CoreError::io(left, e))?;
+    let right_md = fs::metadata(right).map_err(|e| CoreError::io(right, e))?;
+    if left_md.len() != right_md.len() {
+        return Err(CoreError::Invalid(format!(
+            "verification mismatch: {} has {} bytes but {} has {} bytes",
+            left.display(),
+            left_md.len(),
+            right.display(),
+            right_md.len()
+        )));
+    }
+    let mut a = fs::File::open(left).map_err(|e| CoreError::io(left, e))?;
+    let mut b = fs::File::open(right).map_err(|e| CoreError::io(right, e))?;
+    let mut buf_a = vec![0u8; 256 * 1024];
+    let mut buf_b = vec![0u8; 256 * 1024];
+    loop {
+        let na = a.read(&mut buf_a).map_err(|e| CoreError::io(left, e))?;
+        let nb = b.read(&mut buf_b).map_err(|e| CoreError::io(right, e))?;
+        if na != nb {
+            return Err(CoreError::Invalid(format!(
+                "verification mismatch between {} and {}",
+                left.display(),
+                right.display()
+            )));
+        }
+        if na == 0 {
+            return Ok(());
+        }
+        if buf_a[..na] != buf_b[..nb] {
+            return Err(CoreError::Invalid(format!(
+                "verification mismatch between {} and {}",
+                left.display(),
+                right.display()
+            )));
+        }
+    }
+}
+
+fn verify_append_stage(dest_before: &Path, src: &Path, stage: &Path) -> CoreResult<()> {
+    let mut staged = fs::File::open(stage).map_err(|e| CoreError::io(stage, e))?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut compare_file = |source: &Path| -> CoreResult<()> {
+        let mut file = fs::File::open(source).map_err(|e| CoreError::io(source, e))?;
+        loop {
+            let n = file.read(&mut buf).map_err(|e| CoreError::io(source, e))?;
+            if n == 0 {
+                return Ok(());
+            }
+            let mut staged_buf = vec![0u8; n];
+            staged
+                .read_exact(&mut staged_buf)
+                .map_err(|e| CoreError::io(stage, e))?;
+            if staged_buf != buf[..n] {
+                return Err(CoreError::Invalid(format!(
+                    "verification mismatch: appended content differs from {}",
+                    source.display()
+                )));
+            }
+        }
+    };
+    if path_exists(dest_before) {
+        compare_file(dest_before)?;
+    }
+    compare_file(src)?;
+    let mut extra = [0u8; 1];
+    if staged
+        .read(&mut extra)
+        .map_err(|e| CoreError::io(stage, e))?
+        != 0
+    {
+        return Err(CoreError::Invalid(format!(
+            "verification mismatch: {} has trailing data",
+            stage.display()
+        )));
+    }
+    Ok(())
+}
+
+fn symlink_copy_atomic(
+    src: &Path,
+    dest: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
     outcome: &mut TransferOutcome,
     progress: &mut Option<&mut ProgressFn<'_>>,
 ) -> CoreResult<()> {
+    cancel.checkpoint()?;
     let target = fs::read_link(src).map_err(|e| CoreError::io(src, e))?;
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&target, dest).map_err(|e| CoreError::io(dest, e))?;
-    }
-    #[cfg(windows)]
-    {
-        let md = fs::metadata(src).map_err(|e| CoreError::io(src, e))?;
-        if md.is_dir() {
-            std::os::windows::fs::symlink_dir(&target, dest).map_err(|e| CoreError::io(dest, e))?;
-        } else {
-            std::os::windows::fs::symlink_file(&target, dest)
-                .map_err(|e| CoreError::io(dest, e))?;
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        return Err(CoreError::Unsupported("symbolic links".to_string()));
+    let stage = temp_sibling(dest, "lnk");
+    create_symlink_like(src, &target, &stage)?;
+    if let Err(error) = publish_staged(&stage, dest, opts, None) {
+        let _ = remove_path_if_exists(&stage);
+        return Err(error);
     }
     outcome.files += 1;
     outcome.written.push(dest.to_path_buf());
@@ -384,6 +949,29 @@ fn symlink_copy(
     Ok(())
 }
 
+fn create_symlink_like(src: &Path, target: &Path, dest: &Path) -> CoreResult<()> {
+    #[cfg(unix)]
+    {
+        let _ = src;
+        std::os::unix::fs::symlink(target, dest).map_err(|e| CoreError::io(dest, e))?;
+    }
+    #[cfg(windows)]
+    {
+        let md = fs::metadata(src).map_err(|e| CoreError::io(src, e))?;
+        if md.is_dir() {
+            std::os::windows::fs::symlink_dir(target, dest).map_err(|e| CoreError::io(dest, e))?;
+        } else {
+            std::os::windows::fs::symlink_file(target, dest).map_err(|e| CoreError::io(dest, e))?;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (src, target, dest);
+        return Err(CoreError::Unsupported("symbolic links".to_string()));
+    }
+    Ok(())
+}
+
 fn exists_error(dest: &Path) -> CoreError {
     CoreError::io(
         dest,
@@ -391,16 +979,223 @@ fn exists_error(dest: &Path) -> CoreError {
     )
 }
 
+fn path_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn failure_code(error: &CoreError) -> &'static str {
+    match error {
+        CoreError::Cancelled => "cancelled",
+        CoreError::Io { source, .. } => match source.kind() {
+            std::io::ErrorKind::NotFound => "source_missing",
+            std::io::ErrorKind::PermissionDenied => "permission_denied",
+            std::io::ErrorKind::AlreadyExists => "destination_exists",
+            _ => "io_error",
+        },
+        CoreError::Invalid(_) => "invalid",
+        CoreError::Unsupported(_) => "unsupported",
+        _ => "error",
+    }
+}
+
 fn remove_path_if_exists(path: &Path) -> CoreResult<()> {
-    if !path.exists() && fs::symlink_metadata(path).is_err() {
+    if !path_exists(path) {
         return Ok(());
     }
     let md = fs::symlink_metadata(path).map_err(|e| CoreError::io(path, e))?;
-    if md.is_dir() {
+    if md.is_dir() && !md.file_type().is_symlink() {
         fs::remove_dir_all(path).map_err(|e| CoreError::io(path, e))
     } else {
         fs::remove_file(path).map_err(|e| CoreError::io(path, e))
     }
+}
+
+fn remove_created_root(path: &Path) -> CoreResult<()> {
+    remove_path_if_exists(path)
+}
+
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: [u32; 2],
+        last_access_time: [u32; 2],
+        last_write_time: [u32; 2],
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut core::ffi::c_void,
+            information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS: directories can be opened
+        .open(path)
+        .ok()?;
+    let mut information: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
+    if ok == 0 {
+        None
+    } else {
+        Some((
+            information.volume_serial_number,
+            ((information.file_index_high as u64) << 32) | information.file_index_low as u64,
+        ))
+    }
+}
+
+/// True when both paths refer to the same existing file (aliases and hard links included).
+pub fn same_file(left: &Path, right: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (fs::metadata(left), fs::metadata(right)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(windows)]
+    {
+        let _ = (a, b);
+        match (windows_file_identity(left), windows_file_identity(right)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        left.canonicalize().ok() == right.canonicalize().ok()
+    }
+}
+
+pub fn destination_inside_source(src: &Path, dest: &Path) -> CoreResult<bool> {
+    let src_md = match fs::symlink_metadata(src) {
+        Ok(md) => md,
+        Err(_) => return Ok(false),
+    };
+    if !src_md.is_dir() || src_md.file_type().is_symlink() {
+        return Ok(false);
+    }
+    let Ok(src_canonical) = fs::canonicalize(src) else {
+        return Ok(false);
+    };
+    // Resolve the nearest existing ancestor of the destination; the destination may not exist.
+    let mut anchor = dest.to_path_buf();
+    while !anchor.exists() {
+        match anchor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => anchor = parent.to_path_buf(),
+            _ => return Ok(false),
+        }
+    }
+    let Ok(anchor_canonical) = fs::canonicalize(&anchor) else {
+        return Ok(false);
+    };
+    let mut resolved = anchor_canonical;
+    if let Ok(rest) = dest.strip_prefix(&anchor) {
+        resolved.push(rest);
+    }
+    Ok(resolved == src_canonical || resolved.starts_with(&src_canonical))
+}
+
+/// Stable identity of an existing filesystem object (volume + file index on Windows, device +
+/// inode on Unix). Used for alias detection and resume validation.
+pub fn path_identity(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows_file_identity(path).map(|(volume, index)| format!("win:{volume}:{index}"))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = fs::metadata(path).ok()?;
+        Some(format!("unix:{}:{}", md.dev(), md.ino()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        fs::canonicalize(path)
+            .ok()
+            .map(|path| format!("path:{}", path.display()))
+    }
+}
+
+/// Volume identity of the filesystem holding `path`. A bare drive letter or matching path is not
+/// enough after a disconnect/substitution.
+pub fn volume_identity(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows_file_identity(path).map(|(volume, _)| format!("winvol:{volume}"))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = fs::metadata(path).ok()?;
+        Some(format!("unixdev:{}", md.dev()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        fs::canonicalize(path)
+            .ok()
+            .map(|path| format!("pathvol:{}", path.display()))
+    }
+}
+
+/// Compact deterministic fingerprint of a directory tree (names, kinds, sizes and modification
+/// times) used to detect newly added, removed or changed source children before source deletion.
+pub fn tree_fingerprint(root: &Path) -> CoreResult<String> {
+    let md = fs::symlink_metadata(root).map_err(|e| CoreError::io(root, e))?;
+    if !md.is_dir() || md.file_type().is_symlink() {
+        return Ok(format!(
+            "{}:{}:{}",
+            if md.file_type().is_symlink() {
+                "l"
+            } else {
+                "f"
+            },
+            md.len(),
+            md.modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+    }
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    collect_tree_snapshot(root, root, &mut entries)?;
+    entries.sort_by(|a, b| a.relative.cmp(&b.relative));
+    let mut out = String::new();
+    for entry in entries {
+        let path = root.join(&entry.relative);
+        let modified = fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|md| md.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{};",
+            entry.relative.display(),
+            entry.kind,
+            entry.size,
+            modified,
+            entry
+                .link
+                .as_ref()
+                .map(|link| link.display().to_string())
+                .unwrap_or_default()
+        ));
+    }
+    Ok(out)
 }
 
 /// Produce a non-existing variant of `path` by inserting ` (n)` before the
@@ -418,7 +1213,7 @@ pub fn unique_name(path: &Path) -> PathBuf {
             None => format!("{stem} ({n})"),
         };
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        if !path_exists(&candidate) {
             return candidate;
         }
     }
@@ -429,49 +1224,352 @@ pub fn unique_name(path: &Path) -> PathBuf {
     }
 }
 
-/// Move (rename) `src` to `dest`, falling back to copy+delete across devices.
+fn is_cross_device_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(18) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(17) {
+        return true;
+    }
+    matches!(error.kind(), std::io::ErrorKind::CrossesDevices)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeEntry {
+    relative: PathBuf,
+    kind: &'static str,
+    size: u64,
+    link: Option<PathBuf>,
+}
+
+fn tree_snapshot(root: &Path) -> CoreResult<Vec<TreeEntry>> {
+    let mut entries = Vec::new();
+    let md = fs::symlink_metadata(root).map_err(|e| CoreError::io(root, e))?;
+    if md.file_type().is_symlink() || md.is_file() {
+        entries.push(TreeEntry {
+            relative: PathBuf::new(),
+            kind: if md.file_type().is_symlink() {
+                "symlink"
+            } else {
+                "file"
+            },
+            size: md.len(),
+            link: if md.file_type().is_symlink() {
+                fs::read_link(root).ok()
+            } else {
+                None
+            },
+        });
+        return Ok(entries);
+    }
+    collect_tree_snapshot(root, root, &mut entries)?;
+    entries.sort_by(|a, b| a.relative.cmp(&b.relative));
+    Ok(entries)
+}
+
+fn collect_tree_snapshot(root: &Path, dir: &Path, entries: &mut Vec<TreeEntry>) -> CoreResult<()> {
+    let rd = fs::read_dir(dir).map_err(|e| CoreError::io(dir, e))?;
+    for item in rd {
+        let item = item.map_err(|e| CoreError::io(dir, e))?;
+        let path = item.path();
+        let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        let md = fs::symlink_metadata(&path).map_err(|e| CoreError::io(&path, e))?;
+        let ft = md.file_type();
+        if ft.is_symlink() {
+            entries.push(TreeEntry {
+                relative,
+                kind: "symlink",
+                size: md.len(),
+                link: fs::read_link(&path).ok(),
+            });
+        } else if ft.is_dir() {
+            entries.push(TreeEntry {
+                relative,
+                kind: "dir",
+                size: 0,
+                link: None,
+            });
+            collect_tree_snapshot(root, &path, entries)?;
+        } else if ft.is_file() {
+            entries.push(TreeEntry {
+                relative,
+                kind: "file",
+                size: md.len(),
+                link: None,
+            });
+        } else {
+            entries.push(TreeEntry {
+                relative,
+                kind: "special",
+                size: md.len(),
+                link: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Verify that a copied destination tree matches its source (content for every regular file).
+pub fn verify_tree_equal(src: &Path, dest: &Path) -> CoreResult<()> {
+    let src_md = fs::symlink_metadata(src).map_err(|e| CoreError::io(src, e))?;
+    if src_md.is_file() && !src_md.file_type().is_symlink() {
+        return verify_same_contents(src, dest);
+    }
+    if src_md.file_type().is_symlink() {
+        let src_target = fs::read_link(src).map_err(|e| CoreError::io(src, e))?;
+        let dest_target = fs::read_link(dest).map_err(|e| CoreError::io(dest, e))?;
+        if src_target != dest_target {
+            return Err(CoreError::Invalid(format!(
+                "verification mismatch: symlink {} differs from {}",
+                src.display(),
+                dest.display()
+            )));
+        }
+        return Ok(());
+    }
+    let source = tree_snapshot(src)?;
+    let target = tree_snapshot(dest)?;
+    if source != target {
+        return Err(CoreError::Invalid(format!(
+            "verification mismatch: destination tree {} does not match source {}",
+            dest.display(),
+            src.display()
+        )));
+    }
+    for entry in source {
+        if entry.kind == "file" {
+            let src_file = if entry.relative.as_os_str().is_empty() {
+                src.to_path_buf()
+            } else {
+                src.join(&entry.relative)
+            };
+            let dst_file = if entry.relative.as_os_str().is_empty() {
+                dest.to_path_buf()
+            } else {
+                dest.join(&entry.relative)
+            };
+            verify_same_contents(&src_file, &dst_file)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move (rename) `src` to `dest`, falling back to copy+delete only for a genuine cross-device
+/// error. A destination is never removed before a successful replacement; a source tree is
+/// removed only after the destination matches it and the source tree is unchanged.
 pub fn move_path(
     src: &Path,
     dest: &Path,
     opts: &TransferOptions,
     cancel: &CancelToken,
 ) -> CoreResult<TransferOutcome> {
-    cancel.check()?;
-    let target = if dest.exists() {
+    cancel.checkpoint()?;
+    if same_file(src, dest) {
+        return Err(CoreError::Invalid(format!(
+            "source and destination are the same file: {}",
+            src.display()
+        )));
+    }
+    if destination_inside_source(src, dest)? {
+        return Err(CoreError::Invalid(format!(
+            "destination {} is inside source directory {}",
+            dest.display(),
+            src.display()
+        )));
+    }
+    let mut append_move = false;
+    let mut merge_directory = false;
+    let src_is_dir = fs::symlink_metadata(src).is_ok_and(|md| md.is_dir());
+    let dest_is_dir = fs::symlink_metadata(dest).is_ok_and(|md| md.is_dir());
+    let target = if path_exists(dest) {
         match opts.overwrite {
             OverwriteMode::Fail => return Err(exists_error(dest)),
             OverwriteMode::Skip => {
-                return Ok(TransferOutcome {
-                    skipped: 1,
-                    ..Default::default()
-                });
+                if src_is_dir && dest_is_dir {
+                    merge_directory = true;
+                    dest.to_path_buf()
+                } else {
+                    return Ok(TransferOutcome {
+                        skipped: 1,
+                        ..Default::default()
+                    });
+                }
             }
             OverwriteMode::Rename => unique_name(dest),
-            OverwriteMode::Overwrite | OverwriteMode::Append => {
-                remove_path_if_exists(dest)?;
+            OverwriteMode::Overwrite => {
+                if src_is_dir && dest_is_dir {
+                    merge_directory = true;
+                }
+                dest.to_path_buf()
+            }
+            OverwriteMode::Append => {
+                append_move = true;
                 dest.to_path_buf()
             }
         }
     } else {
         dest.to_path_buf()
     };
-    match fs::rename(src, &target) {
+    let source_snapshot = tree_snapshot(src)?;
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+    }
+    if !append_move
+        && !merge_directory
+        && !opts.force_cross_device
+        && opts.fault != Some(TransferFault::ForceCrossDevice)
+    {
+        match same_volume_rename(src, &target, opts, cancel) {
+            Ok(outcome) => return Ok(outcome),
+            Err(RenameAttempt::CrossDevice) => {}
+            Err(RenameAttempt::Failed(error)) => return Err(error),
+        }
+    }
+    // Cross-device move (or Append move): copy, verify content, recheck the source snapshot,
+    // and only then remove the source.
+    let copy_outcome = copy(src, &target, opts, cancel, None)?;
+    if !copy_outcome.failures.is_empty() || copy_outcome.skipped > 0 {
+        return Ok(copy_outcome);
+    }
+    if opts.fault == Some(TransferFault::AddSourceChildDuringMove)
+        && fs::symlink_metadata(src).is_ok_and(|md| md.is_dir())
+    {
+        let extra = src.join(".rcux-injected-new-child");
+        let _ = fs::write(&extra, b"new child");
+    }
+    if verify_tree_equal(src, &target).is_err() {
+        let mut outcome = copy_outcome;
+        outcome.failures.push(TransferFailure {
+            path: src.to_path_buf(),
+            code: "verification_mismatch",
+            message: format!(
+                "move source retained: destination {} did not verify against {}",
+                target.display(),
+                src.display()
+            ),
+        });
+        return Ok(outcome);
+    }
+    let after = tree_snapshot(src)?;
+    if after != source_snapshot {
+        let mut outcome = copy_outcome;
+        outcome.failures.push(TransferFailure {
+            path: src.to_path_buf(),
+            code: "source_changed",
+            message: "source changed while moving; source retained and both copies remain"
+                .to_string(),
+        });
+        return Ok(outcome);
+    }
+    if opts.fault == Some(TransferFault::FailSourceCleanup) {
+        return Err(CoreError::Invalid(format!(
+            "destination {} published but source cleanup failed; both copies remain: {}",
+            target.display(),
+            src.display()
+        )));
+    }
+    let before_remove = tree_snapshot(src)?;
+    if before_remove != source_snapshot {
+        return Err(CoreError::Invalid(format!(
+            "source changed immediately before cleanup; both copies remain: {}",
+            src.display()
+        )));
+    }
+    if let Err(error) = remove(src, cancel) {
+        if error.is_cancelled() {
+            return Err(error);
+        }
+        return Err(CoreError::Invalid(format!(
+            "destination {} published but source cleanup failed; both copies remain: {error}",
+            target.display()
+        )));
+    }
+    let mut outcome = copy_outcome;
+    if outcome.files == 0 {
+        outcome.files = 1;
+    }
+    Ok(outcome)
+}
+
+#[derive(Debug)]
+pub enum SameVolumeMove {
+    Moved(TransferOutcome),
+    CrossDevice,
+    Failed(CoreError),
+}
+
+/// Try the safe same-volume rename path for one source. The queue uses this for single files
+/// and keeps the cross-device copy+verify+remove path for genuine cross-device moves.
+pub fn same_volume_move(
+    src: &Path,
+    target: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+) -> SameVolumeMove {
+    match same_volume_rename(src, target, opts, cancel) {
+        Ok(outcome) => SameVolumeMove::Moved(outcome),
+        Err(RenameAttempt::CrossDevice) => SameVolumeMove::CrossDevice,
+        Err(RenameAttempt::Failed(error)) => SameVolumeMove::Failed(error),
+    }
+}
+
+enum RenameAttempt {
+    CrossDevice,
+    Failed(CoreError),
+}
+
+fn same_volume_rename(
+    src: &Path,
+    target: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+) -> std::result::Result<TransferOutcome, RenameAttempt> {
+    cancel.checkpoint().map_err(RenameAttempt::Failed)?;
+    if opts.fault == Some(TransferFault::FailPublish) {
+        return Err(RenameAttempt::Failed(CoreError::io(
+            target,
+            std::io::Error::other("injected publication failure"),
+        )));
+    }
+    let existing = path_exists(target);
+    let backup = if existing {
+        let backup = temp_sibling(target, "bak");
+        if let Err(error) = fs::rename(target, &backup) {
+            return Err(RenameAttempt::Failed(CoreError::io(target, error)));
+        }
+        Some(backup)
+    } else {
+        None
+    };
+    match fs::rename(src, target) {
         Ok(()) => {
-            let (bytes, files) = measure(&target, cancel).unwrap_or((0, 0));
+            if let Some(backup) = backup {
+                let _ = remove_path_if_exists(&backup);
+            }
+            let (bytes, files) = measure(target, cancel).map_err(RenameAttempt::Failed)?;
             Ok(TransferOutcome {
                 files,
                 dirs: 0,
                 bytes,
                 skipped: 0,
-                written: vec![target],
+                written: vec![target.to_path_buf()],
+                ..Default::default()
             })
         }
-        Err(_) => {
-            // Cross-device move: copy then remove the source.
-            let mut outcome = copy(src, &target, opts, cancel, None)?;
-            remove(src, cancel)?;
-            outcome.files = outcome.files.max(1);
-            Ok(outcome)
+        Err(error) => {
+            if let Some(backup) = backup {
+                let _ = fs::rename(&backup, target);
+            }
+            if is_cross_device_error(&error) {
+                Err(RenameAttempt::CrossDevice)
+            } else {
+                Err(RenameAttempt::Failed(CoreError::io(src, error)))
+            }
         }
     }
 }
@@ -492,10 +1590,7 @@ pub fn remove(path: &Path, cancel: &CancelToken) -> CoreResult<u64> {
         let mut removed = 0u64;
         for item in fs::read_dir(path).map_err(|e| CoreError::io(path, e))? {
             cancel.check()?;
-            let item = match item {
-                Ok(i) => i,
-                Err(_) => continue,
-            };
+            let item = item.map_err(|e| CoreError::io(path, e))?;
             removed += remove(&item.path(), cancel)?;
         }
         // Make sure a read-only directory can be removed.
@@ -850,5 +1945,284 @@ mod tests {
         )
         .unwrap();
         assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
+    }
+}
+
+#[cfg(test)]
+mod coreux2_tests {
+    use super::*;
+
+    fn write(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn lock_for_read(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn lock_for_read(path: &Path) -> fs::File {
+        use std::os::unix::fs::PermissionsExt;
+        let handle = fs::File::open(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        handle
+    }
+
+    #[cfg(windows)]
+    fn unlock(path: &Path, handle: fs::File) {
+        drop(handle);
+        let _ = path;
+    }
+
+    #[cfg(unix)]
+    fn unlock(path: &Path, handle: fs::File) {
+        use std::os::unix::fs::PermissionsExt;
+        drop(handle);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn nested_failure_is_retained_while_healthy_siblings_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tree");
+        write(&src.join("a_locked.txt"), b"locked");
+        write(&src.join("b_ok.txt"), b"healthy");
+        let dst = dir.path().join("out");
+        let locked = lock_for_read(&src.join("a_locked.txt"));
+        let outcome = copy(
+            &src,
+            &dst,
+            &TransferOptions::default(),
+            &CancelToken::new(),
+            None,
+        );
+        unlock(&src.join("a_locked.txt"), locked);
+        let outcome = outcome.expect("healthy siblings copy, failures are reported in the outcome");
+        assert_eq!(fs::read(dst.join("b_ok.txt")).unwrap(), b"healthy");
+        assert_eq!(outcome.failures.len(), 1, "{outcome:?}");
+        assert!(outcome.failures[0].path.ends_with("a_locked.txt"));
+        assert_eq!(outcome.files, 1);
+    }
+
+    #[test]
+    fn byte_and_file_accounting_is_exact_for_files_dirs_empty_and_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tree");
+        write(&src.join("three.txt"), b"abc");
+        write(&src.join("empty.txt"), b"");
+        write(&src.join("sub/four.bin"), b"1234");
+        let dst = dir.path().join("out");
+        let outcome = copy(
+            &src,
+            &dst,
+            &TransferOptions::default(),
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.bytes, 7, "bytes must be counted once: {outcome:?}");
+        assert_eq!(outcome.files, 3);
+        assert!(outcome.dirs >= 2);
+        assert_eq!(outcome.failures.len(), 0);
+
+        let single_src = dir.path().join("single.txt");
+        write(&single_src, b"new");
+        let single_dst = dir.path().join("existing.txt");
+        write(&single_dst, b"old");
+        let skip = TransferOptions {
+            overwrite: OverwriteMode::Skip,
+            ..Default::default()
+        };
+        let skipped = copy(&single_src, &single_dst, &skip, &CancelToken::new(), None).unwrap();
+        assert_eq!(skipped.skipped, 1);
+        assert_eq!(skipped.files, 0, "a skipped file is not a copied file");
+        assert_eq!(skipped.bytes, 0);
+        assert!(skipped.written.is_empty());
+    }
+
+    #[test]
+    fn verification_reads_back_and_rejects_corrupt_output_preserving_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        write(&src, b"new-content");
+        let dst = dir.path().join("dst.bin");
+        write(&dst, b"old-content");
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Overwrite,
+            verify: true,
+            fault: Some(TransferFault::CorruptWrittenData),
+            ..Default::default()
+        };
+        let err = copy(&src, &dst, &opts, &CancelToken::new(), None).unwrap_err();
+        assert!(
+            err.to_string().contains("verif") || err.to_string().contains("mismatch"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"old-content");
+        // A failed flush also preserves the old destination and source.
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Overwrite,
+            fault: Some(TransferFault::FailFlush),
+            ..Default::default()
+        };
+        assert!(copy(&src, &dst, &opts, &CancelToken::new(), None).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old-content");
+        assert_eq!(fs::read(&src).unwrap(), b"new-content");
+        // Cleanup leaves no job-owned temporary files behind.
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains("rcux") || name.contains("rcpart"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn failed_publication_preserves_existing_destination_for_copy_and_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        write(&src, b"new");
+        let dst = dir.path().join("dst.txt");
+        write(&dst, b"old");
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Overwrite,
+            fault: Some(TransferFault::FailPublish),
+            ..Default::default()
+        };
+        assert!(copy(&src, &dst, &opts, &CancelToken::new(), None).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
+        assert_eq!(fs::read(&src).unwrap(), b"new");
+        // Same-volume move with a failing replacement must not remove the destination first.
+        assert!(move_path(&src, &dst, &opts, &CancelToken::new()).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
+        assert_eq!(fs::read(&src).unwrap(), b"new");
+        assert!(src.exists(), "source remains when move did not publish");
+    }
+
+    #[test]
+    fn append_failure_preserves_original_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        write(&src, b"B");
+        let dst = dir.path().join("dst.txt");
+        write(&dst, b"A");
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Append,
+            fault: Some(TransferFault::FailPublish),
+            ..Default::default()
+        };
+        assert!(copy(&src, &dst, &opts, &CancelToken::new(), None).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"A");
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Append,
+            ..Default::default()
+        };
+        let out = copy(&src, &dst, &opts, &CancelToken::new(), None).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"AB");
+        assert_eq!(out.bytes, 1, "append counts only the newly appended bytes");
+    }
+
+    #[test]
+    fn move_with_skipped_child_never_removes_the_source_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tree");
+        write(&src.join("a.txt"), b"new-a");
+        write(&src.join("b.txt"), b"new-b");
+        let dst = dir.path().join("out");
+        write(&dst.join("b.txt"), b"existing-b");
+        let opts = TransferOptions {
+            overwrite: OverwriteMode::Skip,
+            ..Default::default()
+        };
+        let outcome = move_path(&src, &dst, &opts, &CancelToken::new()).unwrap();
+        assert_eq!(outcome.skipped, 1);
+        assert!(
+            src.join("b.txt").exists(),
+            "skipped child stays in the source"
+        );
+        assert!(
+            src.join("a.txt").exists(),
+            "incomplete source tree stays intact"
+        );
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"new-a");
+        assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"existing-b");
+    }
+
+    #[test]
+    fn cross_device_move_preserves_source_on_cleanup_failure_and_reports_both_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        write(&src, b"payload");
+        let dst = dir.path().join("dst.txt");
+        let opts = TransferOptions {
+            fault: Some(TransferFault::ForceCrossDevice),
+            ..Default::default()
+        };
+        move_path(&src, &dst, &opts, &CancelToken::new()).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"payload");
+
+        let src2 = dir.path().join("src2.txt");
+        write(&src2, b"payload2");
+        let dst2 = dir.path().join("dst2.txt");
+        let opts = TransferOptions {
+            fault: Some(TransferFault::ForceCrossDevice),
+            overwrite: OverwriteMode::Fail,
+            ..Default::default()
+        };
+        // Cross-device copy failure via fault: source must remain.
+        let mut opts_fail = opts.clone();
+        opts_fail.fault = Some(TransferFault::FailPublish);
+        let err = move_path(&src2, &dst2, &opts_fail, &CancelToken::new()).unwrap_err();
+        assert!(src2.exists(), "source remains after publish failure: {err}");
+        assert!(!dst2.exists());
+        // Cleanup failure is explicit that both copies remain.
+        let cleanup_fail = TransferOptions {
+            force_cross_device: true,
+            fault: Some(TransferFault::FailSourceCleanup),
+            ..TransferOptions::default()
+        };
+        let dst3 = dir.path().join("dst3.txt");
+        let outcome = move_path(&src2, &dst3, &cleanup_fail, &CancelToken::new());
+        assert!(outcome.is_err());
+        let message = outcome.unwrap_err().to_string();
+        assert!(message.contains("both copies"), "message: {message}");
+        assert!(src2.exists());
+        assert_eq!(fs::read(&dst3).unwrap(), b"payload2");
+    }
+
+    #[test]
+    fn same_file_and_destination_inside_source_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        write(&tree.join("a.txt"), b"x");
+        let opts = TransferOptions::default();
+        let same = copy(
+            &tree.join("a.txt"),
+            &tree.join("a.txt"),
+            &opts,
+            &CancelToken::new(),
+            None,
+        );
+        assert!(same.is_err(), "copying a file onto itself must be refused");
+        let inside = copy(
+            &tree,
+            &tree.join("inside"),
+            &opts,
+            &CancelToken::new(),
+            None,
+        );
+        assert!(inside.is_err(), "destination inside source must be refused");
+        assert!(!tree.join("inside").exists());
     }
 }

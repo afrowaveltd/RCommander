@@ -518,7 +518,9 @@ fn the_copy_dialog_runs_a_background_transfer_end_to_end() {
         node.click();
     }
     for _ in 0..400 {
-        harness.run();
+        // The app requests a repaint while a background transfer is active so progress updates;
+        // step one frame per iteration instead of asking run() to wait for a settled UI.
+        harness.run_steps(1);
         if !harness.state().model.is_busy() {
             break;
         }

@@ -881,8 +881,15 @@ pub struct TransferDialogState {
     pub verify: bool,
     pub preserve_times: bool,
     pub overwrite: OverwriteMode,
-    /// Ask the user before overwriting (per file).
+    /// Previously asked a silent overwrite question; now maps to stop/error when no explicit
+    /// mode was chosen.
     pub ask_overwrite: bool,
+    /// Stop after the first item failure instead of continuing independent items.
+    pub stop_on_error: bool,
+    /// Scheduler priority 0..=9 (higher is considered first).
+    pub priority: u8,
+    /// Optional pacing limit in MiB/s; empty means unlimited.
+    pub rate_limit_mib: String,
 }
 
 impl TransferDialogState {
@@ -896,7 +903,26 @@ impl TransferDialogState {
             preserve_times: true,
             overwrite: OverwriteMode::Fail,
             ask_overwrite: true,
+            stop_on_error: false,
+            priority: 0,
+            rate_limit_mib: String::new(),
         }
+    }
+
+    /// Parse the optional rate limit field. Blank means unlimited; an invalid or non-positive
+    /// value is refused rather than silently ignored.
+    pub fn rate_limit_bytes_per_sec(&self) -> Result<Option<u64>, String> {
+        let text = self.rate_limit_mib.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let mib: f64 = text
+            .parse()
+            .map_err(|_| "invalid rate limit (MiB/s)".to_string())?;
+        if !mib.is_finite() || mib <= 0.0 {
+            return Err("rate limit must be a positive number".to_string());
+        }
+        Ok(Some((mib * 1024.0 * 1024.0) as u64))
     }
 
     /// Validate the dialog before running it.
@@ -906,6 +932,9 @@ impl TransferDialogState {
         }
         if self.destination.trim().is_empty() {
             return Err("empty destination".to_string());
+        }
+        if self.rate_limit_bytes_per_sec().is_err() {
+            return Err("invalid rate limit (MiB/s)".to_string());
         }
         Ok(())
     }

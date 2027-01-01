@@ -17155,6 +17155,27 @@ publication. Durable copy/move recovery, remaining global human/agent parity aud
 AI memory diagnostics and a declared experience-level settings surface remain for subsequent
 dedicated slices; CORE.UX is not complete.
 
+#### 2027-01-01 — CORE.UX.2 durable copy/move recovery implemented
+
+Second CORE.UX slice per [Docs/COREUX2-2027-01-01.md](Docs/COREUX2-2027-01-01.md) and the owner
+order [Docs/Workplace/Orders-and-Tooling-2026-12-30.md](Docs/Workplace/Orders-and-Tooling-2026-12-30.md):
+shared operation-layer safety fixes (no-clobber publication, staged replacement with backup restore,
+verification read-back, exact accounting, genuine cross-device fallback, move cleanup only after
+verified publication, incomplete source trees preserved, append not replayed); schema v20 sealed
+durable copy/move jobs and items in the profile database with one planning/execution path for
+foreground, background, API and CLI callers; workers off the GUI thread; continuation past
+recoverable failures with bounded retries/backoff; stop-on-error option; prompt pause on destination
+loss, full space and suspected media failure while independent jobs continue; pause, resume,
+priority, configurable rate limit, cancellation with Stopping vs observed Stopped, reviewed grouped
+bulk actions (retry/skip/rename/approve replacement), completed history for review; destination
+identity combines volume and directory identity; source/target revalidation, changed-target approval
+invalidation, same-file/destination-inside-source refusal; crash recovery without duplicate copy or
+blind deletion; transfer manager UI and F5/F6 dialog options localized in EN/CS/AR in both locale
+trees. AI remains optional. No release, paid inference, model downloads or external publication.
+Hardware disconnect/USB/network/HDD benchmarks, new CLI/MCP queue commands and the remaining global
+parity audit, CORE.UX.1 review items, WOPS.1–5, remote preview transport and local AI memory
+diagnostics remain separate; CORE.UX is not complete.
+
 ## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
 
 [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,

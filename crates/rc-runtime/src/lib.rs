@@ -64,6 +64,7 @@ pub mod durable_proposals;
 pub mod durable_tasks;
 pub mod evidence_preview;
 pub mod external_sessions;
+pub mod file_transfers;
 pub mod generation_telemetry;
 pub mod household;
 pub mod llama_cpp;

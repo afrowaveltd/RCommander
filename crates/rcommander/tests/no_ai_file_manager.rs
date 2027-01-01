@@ -154,7 +154,7 @@ fn a_copy_through_the_review_writes_the_file_and_leaves_the_source() {
     // The copy the model schedules is a background job; run it to completion through the same path the
     // window uses.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !model.transfers.is_empty() && std::time::Instant::now() < deadline {
+    while model.has_active_transfers() && std::time::Instant::now() < deadline {
         model.poll_transfers();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -268,7 +268,7 @@ fn a_missing_source_is_reported_rather_than_silently_skipped() {
     std::fs::remove_file(left.path().join("alpha.txt")).unwrap();
     assert_eq!(model.execute("cm_Copy"), CommandOutcome::Ok);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !model.transfers.is_empty() && std::time::Instant::now() < deadline {
+    while model.has_active_transfers() && std::time::Instant::now() < deadline {
         model.poll_transfers();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -296,12 +296,12 @@ fn a_cancelled_operation_stops_and_does_not_claim_success() {
     // must stop, must not report success, and must leave the target directory's other contents alone.
     model.cancel_transfers();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !model.transfers.is_empty() && std::time::Instant::now() < deadline {
+    while model.has_active_transfers() && std::time::Instant::now() < deadline {
         model.poll_transfers();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     model.poll_transfers();
-    assert!(model.transfers.is_empty(), "a cancelled transfer stops");
+    assert!(!model.has_active_transfers(), "a cancelled transfer stops");
     let remaining: Vec<String> = std::fs::read_dir(right.path())
         .unwrap()
         .filter_map(|entry| entry.ok())
