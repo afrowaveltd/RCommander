@@ -6,7 +6,7 @@ review findings, on a dedicated branch from main `3efe97c4`, with tests, docs, P
 
 **Branch / commits.** `feat/core-ux-1` based on `main` `3efe97c4`:
 - `722a640d` `fix(kit2): bind public authorization, clear stale discovery, honest native matching and functional acceptance`
-- (this slice commit(s) below; final SHA filled after commit)
+- `a3b39076` `feat(coreux): side-by-side agent activity, bidirectional shared previews and planning checkpoints` (with a small clippy follow-up to commit 1 included)
 
 **Changed files / new modules.** `crates/rc-runtime/src/agent_activity.rs` (+ tests dir),
 `agent_planning.rs` (+ tests), `preview_sharing.rs` (+ tests), `capability_workshop.rs`,

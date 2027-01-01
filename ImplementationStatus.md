@@ -1,6 +1,6 @@
 ## 2027-01-01 — CORE.UX.1 first slice (working side by side) and KIT.2 follow-up corrections
 
-Implemented on branch `feat/core-ux-1` from `main` `3efe97c4`; details, architecture, parity and
+Implemented on branch `feat/core-ux-1` from `main` `3efe97c4` (commits `722a640d`, `a3b39076`); details, architecture, parity and
 gaps in [Docs/COREUX1-2027-01-01.md](Docs/COREUX1-2027-01-01.md). Summary:
 
 - **Confirmed KIT.2 findings fixed** (commit `722a640d`, tests first): public authorization is
