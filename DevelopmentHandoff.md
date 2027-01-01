@@ -9,8 +9,16 @@ the user actually gets (responsiveness, priority, CLI/MCP parity).
 - `578d750b` `fix(coreux): protect last good destination and bound verified cleanup` (safety,
   schema v21, recovery/reconciliation, bounded cleanup, publication collision, async dialog
   planning, MCP copy outcome, priority documentation/test, locales, focused tests).
-- Documentation commit follows this entry; hosted CI/PR merge references are appended after
-  delivery.
+- `6d9d4895` docs (report, plan/status/handoff, help).
+- `5fc6d6aa` `fix(coreux): resume partial verified cleanup after restart without full-tree mismatch`
+  (precheck preserves existing root fingerprint guarantees while allowing verified partial resume;
+  skip recovery for Succeeded items; mark published root intent).
+- `3e8e2a85` `fix(coreux): use octal literal for unix test permissions` (Linux-only clippy gate).
+- Delivered as PR #112; hosted Quality gates run `53204053845` on head `3e8e2a85` green (Linux
+  workspace incl. fmt/tests/clippy/release and Windows authentication guard; optional jobs
+  skipped); squash-merged to `main` as `ed453486`; main tree verified identical to tested head.
+  Local final gates on `5fc6d6aa`/`3e8e2a85` code: workspace 101/5 034/0/46 ignored, all-targets
+  87/5 011/0/46, fmt/clippy exit 0, GNU check exit 0, release exit 0.
 
 **Changed files / new modules.** `crates/rc-core/src/ops.rs` (managed same-volume move, publication
 hooks, expected target/backup flags, bounded verified walker, file state); `crates/rc-runtime/src/
@@ -38,11 +46,14 @@ failure-code labels localized in both locale trees; no new grants; AI remains op
 - `cargo fmt --all --check` — exit 0; strict workspace all-targets clippy — exit 0.
 - Workspace tests — 101 suites, 5 034 passed, 0 failed, 46 ignored.
 - All-targets tests — 87 suites, 5 011 passed, 0 failed, 46 ignored.
-- Windows GNU cross-check — exit 0 (1m51s); release build — exit 0 (7m16s).
+- Windows GNU cross-check — exit 0 (final 14.5s; first 1m51s); release build — exit 0 (final
+  6m36s; first 7m16s).
 - Focused `rc-runtime file_transfers::tests` — 33 passed, 1 ignored benchmark (not rerun);
   `core_ux_acceptance` 2/2; `native_workflow` 4/4; `no_ai_file_manager` 9/9; `durable_waiting`
   7/7; `i18n_keys` 7/7; `agent_host::tests` 8/8; `model::tests` 133/133; locale trees
-  byte-identical.
+  byte-identical. One intermediate full run hit the existing transient `orders::docs::tests`
+concurrency failure; it passed alone and the final full run was green. Hosted Linux clippy caught a
+Unix-only non-octal test literal, fixed in `3e8e2a85` and rerun green.
 
 **Known risks / unverified.** Fault-injected crash boundaries and simulated worker interruption,
 not real OS kill/power loss or new hardware disconnect tests; no new hardware benchmarks; fallback

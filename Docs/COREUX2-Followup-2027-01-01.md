@@ -173,8 +173,9 @@ OpenSSL, `--offline --locked`.
   46 ignored.
 - `cargo test --offline --locked --workspace --all-targets` — exit 0: 87 suites, 5 011 passed,
   0 failed, 46 ignored.
-- `cargo check --offline --locked --workspace --target x86_64-pc-windows-gnu` — exit 0 (1m51s).
-- `cargo build --offline --locked --workspace --release` — exit 0 (7m16s).
+- `cargo check --offline --locked --workspace --target x86_64-pc-windows-gnu` — exit 0 (final
+  incremental 14.5s; first run 1m51s).
+- `cargo build --offline --locked --workspace --release` — exit 0 (final 6m36s; first run 7m16s).
 - Focused `cargo test --offline --locked -p rc-runtime --lib file_transfers::tests::` — 33 passed,
   0 failed, 1 ignored (the existing benchmark; not rerun for this follow-up).
 - Focused rcommander: `core_ux_acceptance` 2/2, `native_workflow` 4/4, `no_ai_file_manager` 9/9,
@@ -182,8 +183,16 @@ OpenSSL, `--offline --locked`.
 - Locale parity: both locale trees byte-identical (`diff -rq locales crates/rc-i18n/locales` empty);
   six new failure-code keys added in EN/CS/AR in both trees.
 
-Commit and hosted CI references are recorded in [ImplementationStatus.md](../ImplementationStatus.md)
-and [DevelopmentHandoff.md](../DevelopmentHandoff.md) after delivery.
+One intermediate full workspace run hit the pre-existing transient
+`orders::docs::tests::concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lose_changes`
+failure; it passed immediately alone and the final full workspace run was green.
+
+Hosted delivery: branch `feat/core-ux-2-followup` commits `578d750b` (implementation), `6d9d4895`
+(docs), `5fc6d6aa` (partial-cleanup restart fix) and `3e8e2a85` (Unix test clippy literal);
+PR #112; GitHub Actions "Quality gates" run `53204053845` on head `3e8e2a85` — **success**
+(Linux workspace incl. fmt/tests/clippy/release and Windows authentication guard green; optional
+jobs skipped); squash-merged into `main` as `ed453486`; main tree verified identical to the
+tested PR head. References are also in [ImplementationStatus.md](../ImplementationStatus.md).
 
 ## Limits and remaining uncertainty
 

@@ -1,8 +1,11 @@
 ## 2027-01-01 — CORE.UX.2 follow-up: protect the last good copy
 
-Implemented on short-lived branch `feat/core-ux-2-followup` from `main` `f203663d` in commit
-`578d750b` (docs follow in the next commit). Report, reproduced findings, guarantees, tests and
-limits: [Docs/COREUX2-Followup-2027-01-01.md](Docs/COREUX2-Followup-2027-01-01.md). Summary:
+Implemented on short-lived branch `feat/core-ux-2-followup` from `main` `f203663d` in commits
+`578d750b` (implementation), `6d9d4895` (docs), `5fc6d6aa` (partial-cleanup restart fix) and
+`3e8e2a85` (Unix test clippy literal); delivered as PR #112, hosted Quality gates run
+`53204053845` green on head `3e8e2a85`, squash-merged as `ed453486`, main tree verified identical
+to the tested head. Report, reproduced findings, guarantees, tests and limits:
+[Docs/COREUX2-Followup-2027-01-01.md](Docs/COREUX2-Followup-2027-01-01.md). Summary:
 
 - **Publication recovery**: schema v21 adds a publication journal (`recovery_phase`,
   `stage_identity`, `published_snapshot`); persisted backup path for publish and managed
@@ -30,12 +33,16 @@ limits: [Docs/COREUX2-Followup-2027-01-01.md](Docs/COREUX2-Followup-2027-01-01.m
   screenshot-verified.
 - **Verification**: `cargo fmt --all --check` exit 0; strict clippy workspace all-targets exit 0;
   workspace tests exit 0 (101 suites, 5 034 passed, 0 failed, 46 ignored); all-targets exit 0
-  (87 suites, 5 011 passed, 0 failed, 46 ignored); Windows GNU cross-check exit 0 (1m51s); release
-  build exit 0 (7m16s); locale trees byte-identical; focused `file_transfers::tests` 33 passed,
-  1 ignored benchmark (not rerun), `core_ux_acceptance` 2/2, `native_workflow` 4/4,
-  `no_ai_file_manager` 9/9, `durable_waiting` 7/7, `i18n_keys` 7/7, `agent_host::tests` 8/8,
-  `model::tests` 133/133. Crash boundaries are deterministic fault injection/simulated worker
-  interruption, not real power loss/OS kill; hardware USB/network/HDD remains unverified.
+  (87 suites, 5 011 passed, 0 failed, 46 ignored); Windows GNU cross-check exit 0 (final 14.5s;
+  first 1m51s); release build exit 0 (final 6m36s; first 7m16s); locale trees byte-identical;
+  focused `file_transfers::tests` 33 passed, 1 ignored benchmark (not rerun), `core_ux_acceptance`
+  2/2, `native_workflow` 4/4, `no_ai_file_manager` 9/9, `durable_waiting` 7/7, `i18n_keys` 7/7,
+  `agent_host::tests` 8/8, `model::tests` 133/133. One intermediate full run hit the existing
+  transient `orders::docs::tests::concurrent_initialization...` failure (passed alone and on final
+  full run). Hosted Linux clippy initially failed on a Unix-only test literal (`from_mode(0)`),
+  fixed in `3e8e2a85`; rerun `53204053845` green. Crash boundaries are deterministic fault
+  injection/simulated worker interruption, not real power loss/OS kill; hardware USB/network/HDD
+  remains unverified.
 - **Boundaries**: priority display-only; MCP limited subset; standalone CLI copy/move unsupported;
   fallback stream crash can leave reserved partial destination reported as conflict; legacy v20
   ambiguity preserved for review; no new release, paid inference, model download or external
