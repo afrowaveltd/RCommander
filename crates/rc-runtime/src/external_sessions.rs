@@ -109,13 +109,15 @@ pub enum ExternalTaskType {
     CapabilitySummary,
     BoundedTextAnalysis,
     Toolkit,
+    Capability,
 }
 
 impl ExternalTaskType {
-    pub const ALL: [ExternalTaskType; 3] = [
+    pub const ALL: [ExternalTaskType; 4] = [
         ExternalTaskType::CapabilitySummary,
         ExternalTaskType::BoundedTextAnalysis,
         ExternalTaskType::Toolkit,
+        ExternalTaskType::Capability,
     ];
 
     pub fn code(self) -> &'static str {
@@ -123,6 +125,7 @@ impl ExternalTaskType {
             Self::CapabilitySummary => "capability_summary",
             Self::BoundedTextAnalysis => "bounded_text_analysis",
             Self::Toolkit => "toolkit",
+            Self::Capability => "capability",
         }
     }
 
@@ -134,13 +137,12 @@ impl ExternalTaskType {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::CapabilitySummary => {
-                "Deterministic passive summary of RCommander's supported external-agent capabilities and limits (no inference, no network)."
+            Self::CapabilitySummary => "Passive capability/limit summary; no inference/network.",
+            Self::BoundedTextAnalysis => "Bounded text statistics/digest (max 16 KiB, data only).",
+            Self::Toolkit => "Toolkit selection; no execution or grants.",
+            Self::Capability => {
+                "Route/execute a capability, resolve missing tools or run a workshop."
             }
-            Self::BoundedTextAnalysis => {
-                "Deterministic bounded statistics and SHA-256 digest over supplied text (max 16 KiB, treated strictly as data)."
-            }
-            Self::Toolkit => "Toolkit selection; never executes tools or grants permissions.",
         }
     }
 }
@@ -470,6 +472,9 @@ pub enum ExternalTaskPayload {
     Toolkit {
         request: Box<crate::toolkits::ToolkitTaskRequest>,
     },
+    Capability {
+        request: Box<crate::capability_workshop::CapabilityTaskRequest>,
+    },
 }
 
 impl ExternalTaskPayload {
@@ -478,6 +483,7 @@ impl ExternalTaskPayload {
             Self::CapabilitySummary => ExternalTaskType::CapabilitySummary,
             Self::BoundedTextAnalysis { .. } => ExternalTaskType::BoundedTextAnalysis,
             Self::Toolkit { .. } => ExternalTaskType::Toolkit,
+            Self::Capability { .. } => ExternalTaskType::Capability,
         }
     }
 
@@ -495,6 +501,15 @@ impl ExternalTaskPayload {
                 ),
                 "operation": request.operation,
                 "tools": request.tools,
+            }),
+            Self::Capability { request } => json!({
+                "kind": "capability",
+                "request_sha256": hash_bytes(
+                    serde_json::to_string(request).unwrap_or_default().as_bytes(),
+                    Algorithm::Sha256
+                ),
+                "operation": request.operation,
+                "capability_id": request.capability_id,
             }),
         }
     }
@@ -561,6 +576,8 @@ pub struct SubmitExternalTaskRequest {
     pub workspace_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toolkit: Option<crate::toolkits::ToolkitTaskRequest>,
+    #[serde(default)]
+    pub capability: Option<crate::capability_workshop::CapabilityTaskRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3700,11 +3717,40 @@ impl ExternalSessionService {
                     request: Box::new(toolkit),
                 }
             }
+            ExternalTaskType::Capability => {
+                if request.text.is_some() || request.toolkit.is_some() {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "capability tasks carry a typed capability_request, not text or toolkit_request.",
+                    ));
+                }
+                let Some(capability) = request.capability.clone() else {
+                    return Err(ExternalSessionError::new(
+                        "invalid_arguments",
+                        "capability tasks require capability_request.",
+                    ));
+                };
+                capability.validate().map_err(|error| {
+                    ExternalSessionError::new(
+                        "capability_invalid_arguments",
+                        error.message().to_string(),
+                    )
+                })?;
+                ExternalTaskPayload::Capability {
+                    request: Box::new(capability),
+                }
+            }
         };
         if request.task_type != ExternalTaskType::Toolkit && request.toolkit.is_some() {
             return Err(ExternalSessionError::new(
                 "invalid_arguments",
                 "toolkit_request is only valid for toolkit tasks.",
+            ));
+        }
+        if request.task_type != ExternalTaskType::Capability && request.capability.is_some() {
+            return Err(ExternalSessionError::new(
+                "invalid_arguments",
+                "capability_request is only valid for capability tasks.",
             ));
         }
         let project_ref = requested_project(&scope.project_ref, request.project_ref.as_deref())?;
@@ -3872,6 +3918,9 @@ impl ExternalSessionService {
                 }
                 ExternalTaskType::Toolkit => {
                     "Prepare or inspect an activity toolkit deterministically through the authorized capability catalogue. Selection grants no execution permission and runs no tool; every invocation still goes through the existing broker and policy path.".to_string()
+                }
+                ExternalTaskType::Capability => {
+                    "Route and execute a stable semantic capability under authenticated constraints, or resolve missing tools and manage a consent-gated capability workshop. Execution goes through the existing broker and policy path.".to_string()
                 }
             };
             let mut task = DurableTaskRecord::new(
@@ -4900,6 +4949,58 @@ impl ExternalSessionService {
         Ok(response)
     }
 
+    /// Resolve a caller-supplied Order/assignment scope against authenticated participation and
+    /// the Order's current assignment revision. A caller-supplied identifier is never proof of
+    /// access; unauthorized or absent orders receive the same bounded refusal.
+    fn resolve_authorized_order_scope(
+        &self,
+        principal: &str,
+        order_id: Option<&str>,
+        assignment_revision: Option<u32>,
+        now: i64,
+    ) -> Result<(Option<String>, Option<u32>), ExternalSessionError> {
+        let _ = now;
+        let Some(order_id) = order_id.filter(|value| !value.trim().is_empty()) else {
+            if assignment_revision.is_some() {
+                return Err(ExternalSessionError::new(
+                    "invalid_arguments",
+                    "assignment_revision requires an authorized order_id.",
+                ));
+            }
+            return Ok((None, None));
+        };
+        let actor = crate::orders::OrderActor::external(principal).map_err(|_| {
+            ExternalSessionError::new(
+                "order_scope_not_authorized",
+                "The requested Order scope is not authorized for this authenticated principal.",
+            )
+        })?;
+        let orders_root = self
+            .evidence_root
+            .parent()
+            .map(|profile| profile.join("orders"))
+            .unwrap_or_else(|| self.evidence_root.join("orders"));
+        let orders = crate::orders::OrderService::new(self.store.clone(), orders_root);
+        let detail = orders.get_order(&actor, order_id).map_err(|_| {
+            ExternalSessionError::new(
+                "order_scope_not_authorized",
+                "The requested Order scope is not authorized for this authenticated principal.",
+            )
+        })?;
+        let current = detail.order.current_assignment_revision;
+        if let Some(requested) = assignment_revision
+            && requested != current
+        {
+            return Err(ExternalSessionError::new(
+                "order_assignment_revision_stale",
+                format!(
+                    "The requested assignment revision {requested} is not current (current is {current})."
+                ),
+            ));
+        }
+        Ok((Some(order_id.to_string()), Some(current)))
+    }
+
     fn toolkit_context_for_submission(
         &self,
         submission: &ExternalTaskSubmissionRecord,
@@ -4928,6 +5029,12 @@ impl ExternalSessionService {
         }
         let granted: BTreeSet<AgentToolPermission> =
             record.granted_permissions().into_iter().collect();
+        let (order_id, assignment_revision) = self.resolve_authorized_order_scope(
+            record.agent_id(),
+            request.order_id.as_deref(),
+            request.assignment_revision,
+            now,
+        )?;
         let toolkit_scope = crate::toolkits::ToolkitScope::new(
             self.profile_id.clone(),
             record.agent_id().to_string(),
@@ -4935,7 +5042,7 @@ impl ExternalSessionService {
         .with_session(Some(record.id.clone()))
         .with_workspace(task.workspace_ref.clone())
         .with_project(task.project_ref.clone())
-        .with_order(request.order_id.clone(), request.assignment_revision);
+        .with_order(order_id, assignment_revision);
         let activity = request
             .activity_id
             .clone()
@@ -5089,6 +5196,44 @@ impl ExternalSessionService {
             }
             _ => None,
         };
+        if let ExternalTaskPayload::Capability { request } = &submission.payload {
+            let record = match self.load_session(&submission.session_id) {
+                Ok(Some(record)) => record,
+                _ => {
+                    let _ = self.update_submission(submission_id, now, |submission| {
+                        submission.state = ExternalSubmissionState::Failed;
+                        submission.failure_code = Some("session_unavailable".into());
+                        submission.completed_at = Some(now);
+                        Ok(())
+                    })?;
+                    return Ok(false);
+                }
+            };
+            if let Err(error) = self.resolve_authorized_order_scope(
+                record.agent_id(),
+                request.order_id.as_deref(),
+                request.assignment_revision,
+                now,
+            ) {
+                let _ = self.update_submission(submission_id, now, |submission| {
+                    submission.state = ExternalSubmissionState::Failed;
+                    submission.failure_code = Some(error.code().to_string());
+                    submission.completed_at = Some(now);
+                    Ok(())
+                })?;
+                self.audit(
+                    "task:execute",
+                    &submission.task_id,
+                    Verdict::Denied,
+                    &format!(
+                        "submission={}; capability_preflight_denied={}",
+                        submission.id,
+                        error.code()
+                    ),
+                );
+                return Ok(false);
+            }
+        }
         // Durable running marker before any side effect; concurrent executors serialize on the
         // conditional update below.
         let claimed = self.store.database().write(|transaction| {
@@ -5167,6 +5312,35 @@ impl ExternalSessionService {
                     }
                 }
                 Err(error) => toolkit_error_output(request, &error),
+            }
+        } else if let ExternalTaskPayload::Capability { request } = &submission.payload {
+            let record = self.load_session(&submission.session_id).ok().flatten();
+            let Some(record) = record else {
+                return Err(ExternalSessionError::new(
+                    "session_unavailable",
+                    "Session is not available for capability execution.",
+                ));
+            };
+            let granted: BTreeSet<AgentToolPermission> =
+                record.granted_permissions().into_iter().collect();
+            let auth = crate::capability_routing::RoutingAuthorization::external(
+                record.agent_id().to_string(),
+                granted,
+            );
+            let profile_root = self
+                .evidence_root
+                .parent()
+                .map(|path| path.to_path_buf())
+                .unwrap_or_else(|| self.evidence_root.clone());
+            let service = crate::capability_workshop::CapabilityTaskService::new(
+                self.store.clone(),
+                self.profile_id.clone(),
+                profile_root.join("workshops"),
+                Some(profile_root.join("orders")),
+            );
+            match service.execute(&auth, request, now) {
+                Ok(result) => capability_result_output(&result),
+                Err(error) => capability_error_output(request, &error),
             }
         } else {
             deterministic_output(&submission.payload)
@@ -5910,8 +6084,62 @@ fn toolkit_error_output_for_toolkit_error(
     }
 }
 
+fn capability_result_output(
+    result: &crate::capability_workshop::CapabilityTaskResult,
+) -> DeterministicOutput {
+    let mut value =
+        serde_json::to_value(result).unwrap_or_else(|_| serde_json::json!({"ok": false}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("content_trust".into(), json!("data_only"));
+        object.insert("inference_used".into(), json!(false));
+    }
+    DeterministicOutput {
+        result_summary: format!(
+            "capability {}: {}",
+            result.operation,
+            if result.ok {
+                "ok"
+            } else {
+                "refused_or_unavailable"
+            }
+        ),
+        evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+    }
+}
+
+fn capability_error_output(
+    request: &crate::capability_workshop::CapabilityTaskRequest,
+    error: &crate::capability_workshop::WorkshopError,
+) -> DeterministicOutput {
+    let value = json!({
+        "schema_version": 1,
+        "ok": false,
+        "operation": request.operation.map(|operation| operation.code()),
+        "capability_id": request.capability_id,
+        "error": {"code": error.code()},
+        "content_trust": "data_only",
+        "inference_used": false,
+    });
+    DeterministicOutput {
+        result_summary: format!("capability task error {}", error.code()),
+        evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+    }
+}
+
 fn deterministic_output(payload: &ExternalTaskPayload) -> DeterministicOutput {
     match payload {
+        ExternalTaskPayload::Capability { request } => {
+            let value = json!({
+                "ok": false,
+                "operation": request.operation.map(|operation| operation.code()),
+                "error": {"code": "capability_task_not_executed", "message": "Capability tasks require the external session executor."},
+                "content_trust": "data_only",
+            });
+            DeterministicOutput {
+                result_summary: "capability task requires session context".to_string(),
+                evidence_bytes: serde_json::to_string_pretty(&value).unwrap_or_default(),
+            }
+        }
         ExternalTaskPayload::Toolkit { request } => {
             let value = json!({
                 "ok": false,

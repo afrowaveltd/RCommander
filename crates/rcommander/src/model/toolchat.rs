@@ -258,6 +258,9 @@ pub struct ToolRound {
     /// what a tool means. Withdrawing external tools narrows this catalogue as well as the offered
     /// list, so discovery cannot undo a disclosure decision.
     pub discovery: Option<std::sync::Arc<rc_core::capabilities::CapabilityIndex>>,
+    /// Compact active-toolkit provider fragment (data only), when a prepared activity toolkit
+    /// exists. It replaces full-catalogue context for that activity; it never grants permission.
+    pub toolkit_context: Option<String>,
 }
 
 impl ToolRound {
@@ -989,6 +992,13 @@ impl Model {
         &self,
         registry: &rc_runtime::native::NativeTools,
     ) -> Vec<OfferedTool> {
+        self.chat_tools_and_toolkit_context(registry).0
+    }
+
+    fn chat_tools_and_toolkit_context(
+        &self,
+        registry: &rc_runtime::native::NativeTools,
+    ) -> (Vec<OfferedTool>, Option<String>) {
         // The application's own read-only tools are offered before any configured server, so a
         // host question never depends on an MCP server being installed or reachable.
         let mut offered = Self::native_offered(registry, false);
@@ -1005,12 +1015,46 @@ impl Model {
             .count();
         if past_the_limit + not_ready == 0 {
             offered.extend(servers.into_iter().take(room_without));
-            return offered;
+            return self.apply_active_toolkit_context(offered, registry);
         }
         offered.extend(Self::native_offered(registry, true));
         let room = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
         offered.extend(servers.into_iter().take(room));
-        offered
+        self.apply_active_toolkit_context(offered, registry)
+    }
+
+    /// Narrow the offered tools to the prepared activity toolkit and return its compact
+    /// representation. Without an active toolkit nothing changes. Only exact catalogue members
+    /// that are usable plus the discovery pair are offered; every call still goes through the
+    /// ordinary broker and policy path.
+    fn apply_active_toolkit_context(
+        &self,
+        offered: Vec<OfferedTool>,
+        registry: &rc_runtime::native::NativeTools,
+    ) -> (Vec<OfferedTool>, Option<String>) {
+        let Some((view, provider)) = self.active_toolkit_provider_context() else {
+            return (offered, None);
+        };
+        let allowed: std::collections::BTreeSet<String> =
+            view.available_tools.into_iter().collect();
+        let mut filtered: Vec<OfferedTool> = offered
+            .into_iter()
+            .filter(|tool| {
+                let identity = format!("{}{}{}", tool.server, SERVER_TOOL_SEPARATOR, tool.tool);
+                allowed.contains(&identity) || is_discovery_tool(&tool.tool)
+            })
+            .collect();
+        for discovery in Self::native_offered(registry, true) {
+            if !filtered
+                .iter()
+                .any(|tool| tool.offered_name == discovery.offered_name)
+            {
+                filtered.push(discovery);
+            }
+        }
+        filtered.truncate(MAX_OFFERED_TOOLS);
+        let context = serde_json::to_string(&provider).unwrap_or_default();
+        (filtered, Some(context))
     }
 
     /// Every configured server's tools that may be offered, in the order they are offered.
@@ -1325,7 +1369,7 @@ impl Model {
             .developer_scope()
             .filter(|state| binding == Some(&state.binding));
         let registry = self.native_tool_registry_for(project);
-        let mut tools = self.chat_tools_with_registry(&registry);
+        let (mut tools, toolkit_context) = self.chat_tools_and_toolkit_context(&registry);
         let mut policy = self.policy.clone();
         if let Some(project) = project {
             policy.grant(project.grant.clone());
@@ -1351,6 +1395,7 @@ impl Model {
             // The same catalogue the discovery tools answer from, so a described definition can be
             // checked against the exact revision the round was built from.
             discovery: Some(std::sync::Arc::new(self.capability_index())),
+            toolkit_context,
         }
     }
 
@@ -1774,7 +1819,31 @@ where
         }
         // Rebuilt each round because a bound definition joins the offer mid-answer.
         let specs: Vec<ToolSpec> = all_offered.iter().map(OfferedTool::spec).collect();
-        let RoundReply { reply, receipt, .. } = call_once(messages, &specs)?.into();
+        let provider_messages_owned;
+        let provider_messages: &[Message] = if let Some(context) = &round.toolkit_context {
+            let mut view = messages.clone();
+            let position = if view
+                .first()
+                .is_some_and(|message| message.role == rc_llm::Role::System)
+            {
+                1
+            } else {
+                0
+            };
+            view.insert(
+                position,
+                Message::system(format!(
+                    "<toolkit_context content_trust=\"data_only\">
+{context}
+</toolkit_context>"
+                )),
+            );
+            provider_messages_owned = view;
+            &provider_messages_owned
+        } else {
+            messages
+        };
+        let RoundReply { reply, receipt, .. } = call_once(provider_messages, &specs)?.into();
         // A truncated generation may contain only part of a proposed action.
         // Never dispatch any of its tool calls as if the response were complete.
         if reply.wants_tools()

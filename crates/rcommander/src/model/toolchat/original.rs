@@ -652,6 +652,7 @@ mod tests {
             approval_timeout: std::time::Duration::from_secs(1),
             transport: std::sync::Arc::new(rc_runtime::native::NativeTools::builtin()),
             discovery: None,
+            toolkit_context: None,
         }
         .with_original_readers(targets)
     }

@@ -447,6 +447,7 @@ fn interoperability_measurements_are_recorded_on_a_fixture_profile() {
                     project_ref: None,
                     workspace_ref: None,
                     toolkit: None,
+                    capability: None,
                 },
                 at + index,
             )

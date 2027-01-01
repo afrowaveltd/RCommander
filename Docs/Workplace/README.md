@@ -210,3 +210,11 @@ own mailbox.
 [Shared orders and tools on demand](Orders-and-Tooling-2026-12-30.md) covers live requester
 participation, revisioned documents and change handling, scoped activity kits and shared
 panels. Personal mail remains private and data-only. These are future acceptance cases.
+## Capability routing and missing-tool commissioning (KIT.2)
+
+[Capability routing and missing-tool commissioning](../CapabilityRouting-KIT2-2026-12-31.md)
+describes deterministic provider-neutral routing, privacy-preserving local fallback, execution
+through the existing broker, reviewed existing-solution proposals and consent-gated Workshop
+Tasks whose verified tools are registered and rediscovered through the ordinary KIT.1 toolkit
+catalogue. Distribution scopes Personal/Project/Household/Public are isolated; nothing is
+published externally.

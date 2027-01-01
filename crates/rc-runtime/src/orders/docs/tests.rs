@@ -611,6 +611,13 @@ fn concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lo
     );
     let id = order.order.id.clone();
     fx.purge_documents(&id, None);
+    // Sample the existing event baseline before workers start; sampling while concurrent
+    // initialization is already writing makes the expected count depend on scheduling.
+    let initialized_before = fx
+        .event_kinds(&id)
+        .iter()
+        .filter(|kind| matches!(kind.as_str(), "document_initialized" | "document_adopted"))
+        .count();
     let barrier = Arc::new(Barrier::new(2));
     let mut handles = Vec::new();
     for index in 0..2 {
@@ -628,11 +635,6 @@ fn concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lo
             )
         }));
     }
-    let initialized_before = fx
-        .event_kinds(&id)
-        .iter()
-        .filter(|kind| kind.as_str() == "document_initialized")
-        .count();
     for handle in handles {
         assert!(handle.join().unwrap().is_ok());
     }

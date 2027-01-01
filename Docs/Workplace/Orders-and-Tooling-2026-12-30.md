@@ -205,3 +205,14 @@ restart and disconnect. Unaffected copies must finish without waiting for user i
 **First implementation step after residential work** — Map existing order/workload scopes,
 events and grants. Write the two-customer isolation and revision replay tests before
 extending storage. Update plan, status and handoff as each slice is actually verified.
+## KIT.2 capability routing and workshops (2026-12-31)
+
+Capability routing extends the toolkit/Order tooling layer: a stable capability id is routed to
+an eligible exact provider binding under authenticated permissions, verified Order participation
+and current assignment revision, with privacy-preserving local-only fallback, broker-backed
+execution receipts and deterministic decision explanations. Missing capabilities follow Phase
+40.1 resolution (existing providers/native options, reviewed acquisition offers such as
+PhotoCraft, then genuinely missing); commissioning uses a consent-gated linked Workshop Task,
+declarative verified artifacts, owner-approved registration discoverable through KIT.1 and
+Personal/Project/Household/Public distribution isolation (no external publication). See
+[CapabilityRouting-KIT2-2026-12-31.md](../CapabilityRouting-KIT2-2026-12-31.md).

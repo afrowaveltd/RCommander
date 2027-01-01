@@ -349,3 +349,16 @@ uncertain-submission handling inherited from 2E.5 (no automatic replay).
 
 Recommended next milestone: **KIT.2 — capability routing and commissioning missing tools**, after
 owner review of the KIT.1 UI/localization and optional local Laya/Tev1 benchmark adapters.
+## KIT.2 integration review corrections (2026-12-31)
+
+See [CapabilityRouting-KIT2-2026-12-31.md](CapabilityRouting-KIT2-2026-12-31.md) §1. Compact
+provider context is now integrated into production `Model` chat tool rounds for active toolkits
+(including empty toolkits retaining only the discovery pair), never alongside the complete
+catalogue; measured request bytes are recorded there. `Use` remains metadata-only but no longer
+increments executed/used metrics; execution accounting requires broker receipts and separates
+offered/selected/explicit_requested/attempted/authorized/executed/failed/cancelled/rejected.
+Benchmark exact-mention precedence, read-only effect-class filtering, round-robin multi-family
+coverage, strict expected bindings and fresh held-out cases were added while preserving the
+original benchmark. Fingerprint equality is no longer described as a prompt-cache hit. Workplace
+toolkit reasons/notices are localized EN/CS/AR and Order scope supplied to external toolkit
+tasks is verified against OrderService participation and current assignment revision.

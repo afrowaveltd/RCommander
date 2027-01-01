@@ -289,3 +289,12 @@ in tests. Release-build and long-running multi-thousand-session measurements wer
 - The prior Linux workspace failure in Quality gates run `52298843075` could not be inspected
   because job logs require repository admin; local WSL and the re-run CI on identical code
   passed, so it remains recorded as unreproduced, not assumed to be a flaky pass.
+## KIT.2 typed capability Tasks (2026-12-31)
+
+`ExternalTaskType::Capability` carries a typed `capability_request` over the external
+collaboration MCP (separate from file-manager MCP), with operations for provider inventory,
+routing, execution, missing-capability resolution and capability workshop lifecycle. Execution
+reuses durable task identity, idempotency, attempts, bounded evidence and continuation; private
+input is not echoed on refusal and Order/assignment scope is verified against authenticated
+OrderService participation before routing or preflight. Full contract:
+[CapabilityRouting-KIT2-2026-12-31.md](CapabilityRouting-KIT2-2026-12-31.md).

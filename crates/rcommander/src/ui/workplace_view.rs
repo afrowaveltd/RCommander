@@ -115,6 +115,10 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<S
             model.toolkit.open = true;
             model.toolkit_refresh();
         }
+        if ui.button(model.t("workplace.capability")).clicked() {
+            model.capability.open = true;
+            model.capability_providers();
+        }
     });
     if let Some(failure) = model.workplace.storage_failure.clone() {
         wrapped(
@@ -162,6 +166,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<S
     apply_actions(ui.ctx(), model, actions);
     let ctx = ui.ctx().clone();
     crate::ui::toolkit_view::window(&ctx, model, palette);
+    crate::ui::capability_view::window(&ctx, model, palette);
     false
 }
 

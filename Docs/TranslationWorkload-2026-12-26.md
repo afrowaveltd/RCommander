@@ -70,3 +70,13 @@ Report results per direction, domain, OS, runtime, model revision and quantizati
 time separately so a fast draft that needs extensive repairs is visible.
 
 These are proposed experiments. No models were installed or benchmarked for this note.
+## KIT.2 translation routing (2026-12-31)
+
+Translation is the first routed capability (`translate_text_from_to`). A real built-in local
+executable binding (`native.local_lexicon.translate_text_from_to`) provides bounded deterministic
+EN/CS/AR translation with direct EN↔CS/EN↔AR pairs and CS↔AR via English pivot, preserving
+placeholders/tags/URLs. Argos is reported only as an unavailable/unconfigured descriptor; no
+LibreTranslate, AfuTrans or colleague implementation is claimed, installed or downloaded. Private
+or local-only input never falls back to remote providers without explicit disclosure
+authorization; quality remains unknown. See
+[CapabilityRouting-KIT2-2026-12-31.md](CapabilityRouting-KIT2-2026-12-31.md).

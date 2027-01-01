@@ -22819,3 +22819,73 @@ private profile was accessed).
   `Model::catalogue_records()`; no KIT.2 routing/manufacturing, installation, billing, rewards,
   federation, CORE.UX or release publication. Unrelated untracked backup archive and
   `package-lock.json` preserved and never committed.
+## 2026-12-31 — KIT.2 Capability routing, responsible fallback and missing-tool commissioning (implemented)
+
+KIT.2 extends the KIT.1 activity toolkit foundation with a deterministic, provider-neutral
+capability router, privacy-preserving fallback, exact broker-backed execution accounting,
+missing-capability resolution and consent-gated capability workshops with reviewed registration
+and distribution scope isolation. Full architecture, KIT.1 integration findings, measured
+provider-request bytes and limitation notes:
+[Docs/CapabilityRouting-KIT2-2026-12-31.md](Docs/CapabilityRouting-KIT2-2026-12-31.md).
+
+Implemented:
+- Focused KIT.1 review corrections: compact provider context now integrated into production
+  `Model` chat tool rounds only when a toolkit is active (including empty active toolkits:
+  discovery pair only); complete catalogue and compact representation never injected together;
+  measured serialized requests: baseline large-catalogue production behavior 16 505 bytes
+  (~4 127 estimated tokens, 32 tools), empty toolkit 3 143 bytes (~786, 2 tools), five selected
+  tools 6 018 bytes (~1 505, 7 tools), eight selected tools 7 743 bytes (~1 936, 10 tools) and
+  identical 7 743 bytes in an 8-tool catalogue; mock provider token count 9 is a fixed fixture
+  value and not a real tokenizer. Fingerprint equality is reported only as
+  `context_fingerprint_stable`; `cache_reusable` is false and real prompt-cache hits are not
+  claimed. `Use` is metadata-only and no longer increments `used`; metrics distinguish offered,
+  selected, explicit_requested, invocation_attempted, invocation_authorized, executed/failed
+  (broker receipt required), missed, expired, rejected, cancelled, with legacy `used` aliasing
+  executed. Benchmark improvements: exact mention precedence (`git_log`), read-only effect-class
+  filtering, round-robin multi-family coverage, strict exact binding, new exact-binding/coverage/
+  effect/clarification fields, Top-5 note for batch limit 4, preserved original cases plus fresh
+  held-out `kx_*` cases. Workplace toolkit dynamic reasons/notices localized EN/CS/AR; external
+  toolkit and capability Order scope validated against OrderService participation and current
+  assignment revision.
+- Capability routing (`crates/rc-runtime/src/capability_routing.rs`): `CapabilityProvider`
+  adapter trait and `ProviderCapability` contract; eligibility before ranking (auth, permissions,
+  verified Order/assignment, revocation, operation/formats/languages direct or pivot, strict
+  schema validation, effects/danger, readiness, locality/verified-local-only/disclosure,
+  budget/cost including unknown cost, binding revision/stale definition, platform, recent
+  uncertain outcomes, delegation depth/cycle, explicit preferences/exclusions); deterministic
+  tie-breaking from declared/measured facts only; persisted decision records with input hash
+  only (never private text); provider outcome aggregates; broker-mediated execution with
+  receipt-backed evidence; fresh-route fallback that never escalates local/private input to
+  remote, never retries uncertain effects and stops on live revocation; duplicate/idempotent
+  submission and restart continuation reuse the existing durable Task/attempt path.
+- Real executable provider: `native.local_lexicon.translate_text_from_to`, a bounded deterministic
+  EN/CS/AR lexicon translator with direct EN↔CS, EN↔AR and CS↔AR pivot, placeholder/tag/URL
+  protection, free/local-only/read-only metadata and unknown quality. Argos descriptor reported
+  unavailable/unconfigured; LibreTranslate/AfuTrans/colleague integrations not claimed; fixture
+  adapters used only in tests.
+- Missing capability resolution and workshops (`crates/rc-runtime/src/capability_workshop.rs`):
+  Phase 40.1-style resolution, reviewed PhotoCraft acquisition offer for `image.edit` without
+  installation, consent-gated linked `capability_workshop` durable Task, declarative workflow
+  artifact (`reverse_words`/`uppercase`/`word_count` only, no arbitrary code), digest-bound
+  verification checks (functional, invalid-input, effect, permission, licence/provenance, schema,
+  platform, isolation), rejection with no registration, owner approval binding exact artifact
+  bytes, stale assignment refusal preserving historical work, registration, KIT.1 catalogue
+  rediscovery as `workshop_capability__...`, broker invocation, disable/removal with history,
+  distribution visibility Personal/Project/Household/Public (public profile-local and explicit
+  authorization only; no external publication).
+- Surfaces: typed durable `ExternalTaskType::Capability` with `capability_request` through
+  external collaboration MCP (file-manager MCP unchanged), owner CLI `rcommander capability ...`
+  with `--confirm` mutations, native Workplace Capability panel, EN/CS/AR locale keys in both
+  trees; session schema v18 includes capability workshop/registration/decision/outcome tables and
+  metric columns.
+- Tests: new runtime capability tests 11 (translation/fallback privacy, explicit selection/
+  budget/cost/tie-break, uncertain/revocation, permissions/delegation/stale binding, Order scope
+  and decision isolation, photo resolution, workshop lifecycle/rejection/registration/
+  rediscovery/invocation/disable/removal/revalidation, distribution scope isolation, stale
+  assignment publication refusal, typed task service), runtime external capability task test
+  (idempotent typed submission, local private execution via evidence, refusal preserves input,
+  unauthorized Order preflight), separate-process CLI capability acceptance test, production
+  provider-request measurement test, fresh benchmark test and extended toolkit metric/benchmark
+  assertions, existing i18n key parity. Validation for delivery: Windows 11, stable Rust 1.99, isolated temporary profiles: `cargo fmt --all --check` exit 0; `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` exit 0; `cargo test --offline --locked --workspace` exit 0 (100 suites, 4 956 passed, 0 failed, 45 ignored, including doc tests); `cargo test --offline --workspace --all-targets` exit 0 (86 suites, 4 933 passed, 0 failed, 45 ignored); Windows GNU cross-check `cargo check --offline --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0; `cargo build --offline --locked --workspace --release` exit 0 (8m33s). Focused on final tree: capability_routing 11/11, toolkits 7/7, external capability task 1/1, capability_cli 1/1, i18n_keys 7/7, migration 1/1; provider-request measurement test passed (baseline 16 505 B / ~4 127 tokens; empty 3 143 B / ~786; five selected 6 018 B / ~1 505; eight selected 7 743 B / ~1 936)..
+- Hosted CI and merge: __DELIVERY_PENDING__. No release published. Laya/Tev1 measurements not
+  run/downloaded.

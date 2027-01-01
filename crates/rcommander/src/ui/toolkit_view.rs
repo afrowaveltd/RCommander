@@ -7,7 +7,7 @@
 use crate::model::Model;
 use crate::theme::Palette;
 use egui::{RichText, ScrollArea};
-use rc_runtime::toolkits::ToolkitMissing;
+use rc_runtime::toolkits::{ToolkitMissing, ToolkitRecommendationView};
 
 enum Action {
     SetProject(String),
@@ -154,7 +154,7 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                     actions.push(Action::Search);
                 }
                 if let Some(notice) = &state.notice {
-                    ui.label(RichText::new(notice).color(palette.warning));
+                    ui.label(RichText::new(notice_line(model, notice)).color(palette.warning));
                 }
             });
             ui.separator();
@@ -195,7 +195,12 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                                         .strong()
                                         .color(availability_color(tool.usable, palette)),
                                 );
-                                ui.label(&tool.availability_reason);
+                                ui.label(availability_line(
+                                    model,
+                                    tool.availability.code(),
+                                    &tool.availability_reason,
+                                    &tool.required_permissions,
+                                ));
                                 ui.label(format!(
                                     "{} | {} | {}",
                                     tool.memberships.join("+"),
@@ -282,8 +287,8 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                         RichText::new(format!(
                             "{}: {} ({})",
                             model.t("toolkit.recommendation"),
-                            rec.state,
-                            rec.reason
+                            recommendation_state_line(model, &rec.state),
+                            recommendation_reason_line(model, rec)
                         ))
                         .strong(),
                     );
@@ -291,8 +296,16 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                 for tool in &rec.tools {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!(
-                            "{} | {} | {} bytes",
-                            tool.tool_id, tool.availability_reason, tool.schema_bytes
+                            "{} | {} | {} {}",
+                            tool.tool_id,
+                            availability_line(
+                                model,
+                                tool.availability.code(),
+                                &tool.availability_reason,
+                                &tool.required_permissions,
+                            ),
+                            tool.schema_bytes,
+                            model.t("toolkit.bytes")
                         ));
                         if rec.state == "offered" {
                             if ui.small_button(model.t("toolkit.accept")).clicked() {
@@ -313,9 +326,14 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                         ui.label(format!(
                             "{} | {} | {} | {}",
                             row.id,
-                            row.availability.code(),
+                            availability_line(
+                                model,
+                                row.availability.code(),
+                                &row.availability_reason,
+                                &row.required_permissions,
+                            ),
                             row.source.code(),
-                            row.availability_reason
+                            localized_reason_code(model, &row.availability_reason)
                         ));
                         if ui.small_button(model.t("toolkit.describe")).clicked() {
                             actions.push(Action::Describe(row.id.clone()));
@@ -378,19 +396,167 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
     }
 }
 
+fn localized_reason_code(model: &Model, reason: &str) -> String {
+    let lower = reason.to_ascii_lowercase();
+    let key = if lower.contains("permission") || lower.contains("unauthorized") {
+        "toolkit.reason.permission"
+    } else if lower.contains("trust") {
+        "toolkit.reason.trust"
+    } else if lower.contains("stale") || lower.contains("revision") {
+        "toolkit.reason.stale"
+    } else if lower.contains("readiness")
+        || lower.contains("unavailable")
+        || lower.contains("unconfigured")
+    {
+        "toolkit.reason.readiness"
+    } else if lower.contains("missing") || lower.contains("unknown") {
+        "toolkit.reason.missing"
+    } else {
+        "toolkit.reason.generic"
+    };
+    model.t(key).to_string()
+}
+
+fn availability_line(
+    model: &Model,
+    code: &str,
+    reason: &str,
+    required_permissions: &[String],
+) -> String {
+    let key = format!("toolkit.availability.{code}");
+    let label = model.t(&key);
+    let mut parts = vec![label.to_string()];
+    let reason_label = localized_reason_code(model, reason);
+    if !reason_label.is_empty() && reason.trim() != code {
+        parts.push(reason_label);
+    }
+    if !required_permissions.is_empty() {
+        parts.push(model.tf(
+            "toolkit.requires_permission_value",
+            &[("permissions", &required_permissions.join(", "))],
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn recommendation_state_line(model: &Model, state: &str) -> String {
+    let key = format!("toolkit.recommendation.state.{state}");
+    model.t(&key).to_string()
+}
+
+fn recommendation_reason_line(model: &Model, rec: &ToolkitRecommendationView) -> String {
+    let lower = rec.reason.to_ascii_lowercase();
+    let key = if lower.contains("exact tool mention") {
+        "toolkit.recommendation.reason.exact"
+    } else if lower.contains("clarification") {
+        "toolkit.recommendation.reason.clarification"
+    } else if lower.contains("family") {
+        "toolkit.recommendation.reason.family"
+    } else {
+        "toolkit.recommendation.reason.generic"
+    };
+    model.t(key).to_string()
+}
+
+fn notice_line(model: &Model, notice: &str) -> String {
+    if let Some(code) = notice.strip_prefix("error:") {
+        return model.tf("toolkit.notice.error", &[("code", code)]);
+    }
+    if let Some(stripped) = notice.strip_prefix("operation:") {
+        let mut operation = "";
+        let mut fields = Vec::new();
+        for part in stripped.split_whitespace() {
+            if let Some((key, value)) = part.split_once(':') {
+                match key {
+                    "operation" => operation = value,
+                    "inference_used" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.inference_used"),
+                        model.t(if value == "true" {
+                            "toolkit.notice.yes"
+                        } else {
+                            "toolkit.notice.no"
+                        })
+                    )),
+                    "executed_tools" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.executed_tools"),
+                        model.t(if value == "true" {
+                            "toolkit.notice.yes"
+                        } else {
+                            "toolkit.notice.no"
+                        })
+                    )),
+                    "permissions_changed" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.permissions_changed"),
+                        model.t(if value == "true" {
+                            "toolkit.notice.yes"
+                        } else {
+                            "toolkit.notice.no"
+                        })
+                    )),
+                    "no_action" => fields.push(model.t("toolkit.notice.no_action").to_string()),
+                    "clarification" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.clarification"),
+                        value.split('|').collect::<Vec<_>>().join(", ")
+                    )),
+                    "added" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.added"),
+                        value.split(',').collect::<Vec<_>>().join(", ")
+                    )),
+                    "removed" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.removed"),
+                        value.split(',').collect::<Vec<_>>().join(", ")
+                    )),
+                    "missing" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.missing"),
+                        value.split(',').collect::<Vec<_>>().join(", ")
+                    )),
+                    "unauthorized" => fields.push(format!(
+                        "{}: {}",
+                        model.t("toolkit.notice.unauthorized"),
+                        value.split(',').collect::<Vec<_>>().join(", ")
+                    )),
+                    _ => {}
+                }
+            }
+        }
+        let op_key = format!("toolkit.operation.{operation}");
+        let op_label = model.t(&op_key);
+        let op_label = if op_label == op_key {
+            operation
+        } else {
+            op_label.as_str()
+        };
+        let header = model.tf("toolkit.notice.summary", &[("operation", op_label)]);
+        if fields.is_empty() {
+            return header;
+        }
+        return format!("{header} — {}", fields.join(" · "));
+    }
+    model.t("toolkit.notice.generic").to_string()
+}
+
 fn missing_line(model: &Model, row: &ToolkitMissing) -> String {
     format!(
         "{} | {} | {}{}",
         row.token,
-        row.availability.code(),
-        row.reason,
+        model.t(&format!("toolkit.availability.{}", row.availability.code())),
+        localized_reason_code(model, &row.reason),
         if row.required_permissions.is_empty() {
             String::new()
         } else {
             format!(
-                " ({}: {})",
-                model.t("toolkit.requires_permission"),
-                row.required_permissions.join(",")
+                " ({})",
+                model.tf(
+                    "toolkit.requires_permission_value",
+                    &[("permissions", &row.required_permissions.join(", "))]
+                )
             )
         }
     )
