@@ -1,5 +1,5 @@
 use super::*;
-use rc_core::ops::{self, CancelToken, TransferFault};
+use rc_core::ops::{self, CancelToken, PublicationPoint, TransferFault};
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
@@ -1322,4 +1322,1043 @@ fn concurrent_resume_from_two_service_instances_claims_once() {
     );
     assert_eq!(fs::read(dest.join("src.bin")).unwrap(), vec![9u8; 200_000]);
     assert_no_temp_files(&dest);
+}
+
+fn reopen_service(dir: &tempfile::TempDir) -> FileTransferService {
+    let profile = dir.path().join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    let profile_id = crate::session_store::profile_identity(&profile);
+    let store = SqliteTaskStore::open_for_profile(
+        profile.join(crate::session_store::SESSION_DATABASE_FILE),
+        &profile_id,
+    )
+    .unwrap();
+    FileTransferService::new(store, profile_id, Some(dir.path().join("orders")))
+}
+
+fn clear_hook() {
+    rc_core::ops::set_publication_hook_for_test(None);
+}
+
+static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn hook_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    HOOK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[test]
+fn interrupt_after_backup_restores_original_before_resume_and_resume_twice_is_idempotent() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("src.txt");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW-CONTENT");
+    write(&dest.join("src.txt"), b"ORIGINAL-DEST");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::InterruptAfterBackup);
+    let job = service.create_job(&auth, request, 1_981_000_000).unwrap();
+    let id = job.id();
+    service.start_job(&auth, id, 1_981_000_001).unwrap();
+    let crashed = wait(&service, &auth, id);
+    let backup = crashed.items[0].backup_path.clone().unwrap();
+    assert_eq!(
+        crashed.state(),
+        TransferJobState::Running,
+        "simulated crash leaves persisted running state"
+    );
+    assert!(!dest.join("src.txt").exists());
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-DEST");
+    let stage = crashed.items[0].stage_path.clone().unwrap();
+    assert_eq!(fs::read(&stage).unwrap(), b"NEW-CONTENT");
+    assert_eq!(crashed.items[0].recovery_phase, "publishing");
+    // Reopen the persisted profile: recovery must restore the previous destination before
+    // cleaning either temporary path.
+    let service2 = reopen_service(&dir);
+    let auth2 = RoutingAuthorization::owner();
+    let recovered = service2.reconcile_startup(1_981_000_010).unwrap();
+    assert!(!recovered.is_empty());
+    let paused = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(paused.state(), TransferJobState::Paused);
+    assert_eq!(paused.record.reason.as_deref(), Some("interrupted"));
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"ORIGINAL-DEST");
+    assert!(
+        !backup.exists(),
+        "proven backup was restored and moved back"
+    );
+    assert!(!stage.exists(), "job-owned stage was cleaned after restore");
+    let item_after = &paused.items[0];
+    assert_eq!(item_after.state, TransferItemState::Queued);
+    assert_eq!(item_after.recovery_phase, "none");
+    assert!(item_after.backup_path.is_none());
+    service2
+        .set_fault_for_test(&auth2, id, None, 1_981_000_011)
+        .unwrap();
+    service2.resume_job(&auth2, id, 1_981_000_012).unwrap();
+    let done = wait(&service2, &auth2, id);
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"NEW-CONTENT");
+    assert_eq!(fs::read(&src).unwrap(), b"NEW-CONTENT");
+    // Second resume cannot duplicate work.
+    assert_eq!(
+        service2
+            .resume_job(&auth2, id, 1_981_000_013)
+            .unwrap_err()
+            .code(),
+        "transfer_state_invalid"
+    );
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"NEW-CONTENT");
+    assert_no_temp_files(&dest);
+}
+
+#[test]
+fn failed_publication_followed_by_failed_rollback_preserves_backup_and_reports_it() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("src.txt");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW");
+    write(&dest.join("src.txt"), b"ORIGINAL");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::FailStageRenameAndRollback);
+    let job = service.create_job(&auth, request, 1_981_000_100).unwrap();
+    let id = job.id();
+    service.start_job(&auth, id, 1_981_000_101).unwrap();
+    let partial = wait(&service, &auth, id);
+    let backup = partial.items[0].backup_path.clone().unwrap();
+    assert_eq!(partial.state(), TransferJobState::Partial);
+    let failed = &partial.items[0];
+    assert_eq!(failed.state, TransferItemState::Failed);
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some("publication_rollback_failed")
+    );
+    assert!(!dest.join("src.txt").exists());
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL");
+    let message = failed.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("rollback failed"), "{message}");
+    assert!(message.contains(&backup.display().to_string()), "{message}");
+    assert_eq!(fs::read(&src).unwrap(), b"NEW");
+    // Reopen the profile: the failed rollback is reconciled from persisted evidence.
+    let service2 = reopen_service(&dir);
+    let auth2 = RoutingAuthorization::owner();
+    service2.reconcile_startup(1_981_000_110).unwrap();
+    let after = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"ORIGINAL");
+    assert!(!backup.exists());
+    assert_eq!(after.items[0].state, TransferItemState::Queued);
+    service2
+        .set_fault_for_test(&auth2, id, None, 1_981_000_111)
+        .unwrap();
+    service2.resume_job(&auth2, id, 1_981_000_112).unwrap();
+    let done = wait(&service2, &auth2, id);
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"NEW");
+}
+
+#[test]
+fn new_destination_created_during_recovery_is_preserved_with_original_backup() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("src.txt");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW");
+    write(&dest.join("src.txt"), b"ORIGINAL");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::InterruptAfterBackup);
+    let job = service.create_job(&auth, request, 1_981_000_200).unwrap();
+    let id = job.id();
+    service.start_job(&auth, id, 1_981_000_201).unwrap();
+    let crashed = wait(&service, &auth, id);
+    let backup = crashed.items[0].backup_path.clone().unwrap();
+    // Another application creates a new destination while the original is in our backup.
+    write(&dest.join("src.txt"), b"COMPETING-WRITER");
+    let service2 = reopen_service(&dir);
+    let auth2 = RoutingAuthorization::owner();
+    service2.reconcile_startup(1_981_000_210).unwrap();
+    let paused = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"COMPETING-WRITER");
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL");
+    let failed = &paused.items[0];
+    assert_eq!(failed.state, TransferItemState::Failed);
+    assert_eq!(failed.error_code.as_deref(), Some("recovery_conflict"));
+    let message = failed.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains(&dest.display().to_string()), "{message}");
+    assert!(message.contains(&backup.display().to_string()), "{message}");
+    assert_eq!(fs::read(&src).unwrap(), b"NEW");
+    // Resume does not overwrite either copy or delete the evidence.
+    service2.resume_job(&auth2, id, 1_981_000_211).unwrap();
+    let after_resume = wait(&service2, &auth2, id);
+    assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"COMPETING-WRITER");
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL");
+    assert_ne!(after_resume.state(), TransferJobState::Completed);
+}
+
+#[test]
+fn pre_existing_unrelated_files_at_temporary_paths_are_preserved() {
+    // Stage path conflict.
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("stage-src.txt");
+    let dest = dir.path().join("stage-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW");
+    let request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_000_300).unwrap();
+    let stage = stage_path_for(&job.items[0], "tmp");
+    write(&stage, b"UNRELATED-STAGE");
+    service.start_job(&auth, job.id(), 1_981_000_301).unwrap();
+    let partial = wait(&service, &auth, job.id());
+    assert_eq!(partial.state(), TransferJobState::Partial);
+    assert_eq!(
+        partial.items[0].error_code.as_deref(),
+        Some("temp_path_conflict")
+    );
+    assert_eq!(fs::read(&stage).unwrap(), b"UNRELATED-STAGE");
+    assert!(!dest.join("stage-src.txt").exists());
+    assert_eq!(fs::read(&src).unwrap(), b"NEW");
+
+    // Backup path conflict.
+    let src2 = dir.path().join("bak-src.txt");
+    let dest2 = dir.path().join("bak-dest");
+    fs::create_dir_all(&dest2).unwrap();
+    write(&src2, b"NEW2");
+    write(&dest2.join("bak-src.txt"), b"ORIGINAL2");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src2.clone()], dest2.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    let job2 = service.create_job(&auth, request, 1_981_000_310).unwrap();
+    let backup = stage_path_for(&job2.items[0], "bak");
+    write(&backup, b"UNRELATED-BACKUP");
+    service.start_job(&auth, job2.id(), 1_981_000_311).unwrap();
+    let partial2 = wait(&service, &auth, job2.id());
+    assert_eq!(partial2.state(), TransferJobState::Partial);
+    assert_eq!(
+        partial2.items[0].error_code.as_deref(),
+        Some("temp_path_conflict")
+    );
+    assert_eq!(fs::read(dest2.join("bak-src.txt")).unwrap(), b"ORIGINAL2");
+    assert_eq!(fs::read(&backup).unwrap(), b"UNRELATED-BACKUP");
+    assert_eq!(fs::read(&src2).unwrap(), b"NEW2");
+    let stage2 = stage_path_for(&job2.items[0], "tmp");
+    assert!(
+        !stage2.exists(),
+        "owned staging file cleaned; unrelated backup file preserved"
+    );
+}
+
+#[test]
+fn same_volume_move_backup_boundary_and_competing_destination_are_recoverable() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("move-src.txt");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"MOVED-NEW");
+    write(&dest.join("move-src.txt"), b"ORIGINAL");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::InterruptAfterBackup);
+    let job = service.create_job(&auth, request, 1_981_000_400).unwrap();
+    let id = job.id();
+    service.start_job(&auth, id, 1_981_000_401).unwrap();
+    let crashed = wait(&service, &auth, id);
+    let backup = crashed.items[0].backup_path.clone().unwrap();
+    assert_eq!(crashed.state(), TransferJobState::Running);
+    assert!(src.exists());
+    assert!(!dest.join("move-src.txt").exists());
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL");
+    let service2 = reopen_service(&dir);
+    let auth2 = RoutingAuthorization::owner();
+    service2.reconcile_startup(1_981_000_410).unwrap();
+    assert_eq!(fs::read(dest.join("move-src.txt")).unwrap(), b"ORIGINAL");
+    assert!(!backup.exists());
+    assert_eq!(fs::read(&src).unwrap(), b"MOVED-NEW");
+    service2
+        .set_fault_for_test(&auth2, id, None, 1_981_000_411)
+        .unwrap();
+    service2.resume_job(&auth2, id, 1_981_000_412).unwrap();
+    let done = wait(&service2, &auth2, id);
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert!(!src.exists());
+    assert_eq!(fs::read(dest.join("move-src.txt")).unwrap(), b"MOVED-NEW");
+    assert_eq!(
+        service2
+            .resume_job(&auth2, id, 1_981_000_413)
+            .unwrap_err()
+            .code(),
+        "transfer_state_invalid"
+    );
+    // Competing destination during recovery keeps source, backup and competitor.
+    let src2 = dir.path().join("move-src2.txt");
+    write(&src2, b"NEW2");
+    write(&dest.join("move-src2.txt"), b"OLD2");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src2.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::InterruptAfterBackup);
+    let job2 = service2.create_job(&auth2, request, 1_981_000_420).unwrap();
+    service2
+        .start_job(&auth2, job2.id(), 1_981_000_421)
+        .unwrap();
+    let crashed2 = wait(&service2, &auth2, job2.id());
+    let backup2 = crashed2.items[0].backup_path.clone().unwrap();
+    write(&dest.join("move-src2.txt"), b"COMPETING2");
+    let service3 = reopen_service(&dir);
+    let auth3 = RoutingAuthorization::owner();
+    service3.reconcile_startup(1_981_000_430).unwrap();
+    let after = service3.get_job(&auth3, job2.id()).unwrap().unwrap();
+    assert_eq!(
+        after.items[0].error_code.as_deref(),
+        Some("recovery_conflict")
+    );
+    assert_eq!(fs::read(dest.join("move-src2.txt")).unwrap(), b"COMPETING2");
+    assert_eq!(fs::read(&backup2).unwrap(), b"OLD2");
+    assert_eq!(fs::read(&src2).unwrap(), b"NEW2");
+}
+
+#[test]
+fn opposite_publication_boundary_does_not_replay_append_or_replace_for_v21_or_v20() {
+    for append in [true, false] {
+        let (dir, service, auth) = fixture();
+        let src = dir.path().join("src.txt");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src, b"NEW");
+        write(&dest.join("src.txt"), b"ORIG");
+        let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+        request.options.overwrite = if append {
+            OverwriteMode::Append
+        } else {
+            OverwriteMode::Overwrite
+        };
+        request.options.max_attempts = 1;
+        request.options.fault = Some(TransferFault::InterruptAfterStageRename);
+        let job = service.create_job(&auth, request, 1_981_000_500).unwrap();
+        let id = job.id();
+        service.start_job(&auth, id, 1_981_000_501).unwrap();
+        let crashed = wait(&service, &auth, id);
+        let backup = crashed.items[0].backup_path.clone().unwrap();
+        assert_eq!(crashed.state(), TransferJobState::Running);
+        let expected = if append {
+            b"ORIGNEW".as_slice()
+        } else {
+            b"NEW".as_slice()
+        };
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), expected);
+        assert_eq!(fs::read(&backup).unwrap(), b"ORIG");
+        assert_eq!(crashed.items[0].recovery_phase, "publishing");
+        // Simulate the same persisted shape from a v20 item (no phase/identity columns).
+        if append {
+            service
+                .store()
+                .database()
+                .write(|tx| {
+                    tx.execute(
+                        "UPDATE file_transfer_items SET recovery_phase = 'none', stage_identity = NULL, published_snapshot = NULL WHERE job_id = ?1",
+                        [id as i64],
+                    )
+                    .map_err(map_sql_error)?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let service2 = reopen_service(&dir);
+        let auth2 = RoutingAuthorization::owner();
+        service2.reconcile_startup(1_981_000_510).unwrap();
+        let paused = service2.get_job(&auth2, id).unwrap().unwrap();
+        assert_eq!(
+            paused.items[0].state,
+            TransferItemState::Succeeded,
+            "append={append}"
+        );
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), expected);
+        assert!(
+            !backup.exists(),
+            "proven backup removed only after confirmed publication"
+        );
+        service2.resume_job(&auth2, id, 1_981_000_511).unwrap();
+        let done = wait(&service2, &auth2, id);
+        assert_eq!(done.state(), TransferJobState::Completed, "append={append}");
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), expected);
+        assert_eq!(
+            service2
+                .resume_job(&auth2, id, 1_981_000_512)
+                .unwrap_err()
+                .code(),
+            "transfer_state_invalid"
+        );
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), expected);
+    }
+}
+
+#[test]
+fn legacy_v20_pre_rename_publication_intent_never_deletes_equal_destination_source() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("same.txt");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"EQUAL-BYTES");
+    write(&dest.join("same.txt"), b"EQUAL-BYTES");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    let job = service.create_job(&auth, request, 1_981_000_600).unwrap();
+    let record = service.load_record(job.id()).unwrap().unwrap();
+    let mut item = job.items[0].clone();
+    item.state = TransferItemState::Published;
+    item.recovery_phase = "none".into();
+    item.published = true;
+    item.stage_identity = None;
+    item.published_snapshot = None;
+    recover_item_state(&record, &mut item, 1_981_000_601);
+    assert_eq!(item.state, TransferItemState::Failed);
+    assert_eq!(item.error_code.as_deref(), Some("recovery_uncertain"));
+    assert!(
+        src.exists(),
+        "equal destination bytes never justify deleting a source"
+    );
+    assert_eq!(fs::read(&src).unwrap(), b"EQUAL-BYTES");
+    assert_eq!(fs::read(dest.join("same.txt")).unwrap(), b"EQUAL-BYTES");
+}
+
+#[test]
+fn destination_changed_while_staging_or_before_publication_preserves_competitor() {
+    let _hook_guard = hook_test_lock();
+    for (label, point, append) in [
+        ("col-stage", PublicationPoint::StagingComplete, false),
+        ("col-before", PublicationPoint::BeforeStageRename, false),
+        ("col-append", PublicationPoint::StagingComplete, true),
+    ] {
+        let (dir, service, auth) = fixture();
+        let src = dir.path().join(format!("{label}.txt"));
+        let dest = dir.path().join(format!("{label}-dest"));
+        fs::create_dir_all(&dest).unwrap();
+        write(&src, b"NEW-DATA");
+        let target = dest.join(format!("{label}.txt"));
+        write(&target, b"ORIGINAL-DATA");
+        let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+        request.options.overwrite = if append {
+            OverwriteMode::Append
+        } else {
+            OverwriteMode::Overwrite
+        };
+        request.options.max_attempts = 1;
+        let job = service.create_job(&auth, request, 1_981_100_000).unwrap();
+        let backup_path = stage_path_for(&job.items[0], "bak");
+        let target_for_hook = target.clone();
+        let point_for_hook = point;
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |p, path| {
+            if p == point_for_hook && path == target_for_hook {
+                let _ = fs::write(path, b"COMPETING-WRITER");
+            }
+        })));
+        service.start_job(&auth, job.id(), 1_981_100_001).unwrap();
+        let partial = wait(&service, &auth, job.id());
+        clear_hook();
+        let item = &partial.items[0];
+        assert_eq!(item.state, TransferItemState::Failed, "{label}");
+        assert_eq!(
+            item.error_code.as_deref(),
+            Some("target_changed"),
+            "{label}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"COMPETING-WRITER", "{label}");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-DATA", "{label}");
+        if point == PublicationPoint::BeforeStageRename {
+            assert_eq!(fs::read(&backup_path).unwrap(), b"ORIGINAL-DATA", "{label}");
+            let message = item.error_message.as_deref().unwrap_or_default();
+            assert!(
+                message.contains(&backup_path.display().to_string()),
+                "{label}: {message}"
+            );
+        } else {
+            assert_eq!(fs::read(&target).unwrap(), b"COMPETING-WRITER", "{label}");
+            assert!(!backup_path.exists(), "{label}");
+        }
+        let stage = stage_path_for(item, "tmp");
+        assert!(!stage.exists(), "{label}: owned stage cleaned");
+    }
+}
+
+#[test]
+fn rename_collision_after_planning_does_not_overwrite_new_target() {
+    let _hook_guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("rename-src.txt");
+    let dest = dir.path().join("rename-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"SOURCE-RENAME");
+    write(&dest.join("rename-src.txt"), b"EXISTING");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Rename;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_100_100).unwrap();
+    let planned_target = job.items[0].target_path.clone();
+    assert_ne!(planned_target, dest.join("rename-src.txt"));
+    let hooked_target = planned_target.clone();
+    rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+        if point == PublicationPoint::BeforeStageRename && path == hooked_target {
+            let _ = fs::write(path, b"RENAMED-COMPETITOR");
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_100_101).unwrap();
+    let partial = wait(&service, &auth, job.id());
+    clear_hook();
+    assert_eq!(fs::read(&planned_target).unwrap(), b"RENAMED-COMPETITOR");
+    assert_eq!(fs::read(&src).unwrap(), b"SOURCE-RENAME");
+    assert_eq!(fs::read(dest.join("rename-src.txt")).unwrap(), b"EXISTING");
+    assert_eq!(partial.items[0].state, TransferItemState::Failed);
+    assert_eq!(
+        partial.items[0].error_code.as_deref(),
+        Some("target_changed")
+    );
+}
+
+#[test]
+fn hard_link_unavailable_fallback_publishes_create_and_preserves_unrelated_target() {
+    let _hook_guard = hook_test_lock();
+    // Successful conservative fallback with exclusive create.
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("fallback-src.txt");
+    let dest = dir.path().join("fallback-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"FALLBACK-DATA");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::DisableHardLink);
+    let job = service.create_job(&auth, request, 1_981_100_200).unwrap();
+    service.start_job(&auth, job.id(), 1_981_100_201).unwrap();
+    let done = wait(&service, &auth, job.id());
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert_eq!(
+        fs::read(dest.join("fallback-src.txt")).unwrap(),
+        b"FALLBACK-DATA"
+    );
+    assert_eq!(fs::read(&src).unwrap(), b"FALLBACK-DATA");
+    assert!(!stage_path_for(&done.items[0], "tmp").exists());
+
+    // Competing writer creates the target immediately before fallback publication.
+    let src2 = dir.path().join("fallback2-src.txt");
+    let target2 = dest.join("fallback2-src.txt");
+    write(&src2, b"FALLBACK-NEW");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src2.clone()], dest.clone());
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::DisableHardLink);
+    let job2 = service.create_job(&auth, request, 1_981_100_210).unwrap();
+    let hooked_target = target2.clone();
+    rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+        if point == PublicationPoint::StagingComplete && path == hooked_target {
+            let _ = fs::write(path, b"EXISTING-UNRELATED");
+        }
+    })));
+    service.start_job(&auth, job2.id(), 1_981_100_211).unwrap();
+    let partial = wait(&service, &auth, job2.id());
+    clear_hook();
+    assert_eq!(fs::read(&target2).unwrap(), b"EXISTING-UNRELATED");
+    assert_eq!(fs::read(&src2).unwrap(), b"FALLBACK-NEW");
+    assert_eq!(partial.items[0].state, TransferItemState::Failed);
+    assert!(matches!(
+        partial.items[0].error_code.as_deref(),
+        Some("destination_exists") | Some("collision_changed")
+    ));
+    assert!(!stage_path_for(&partial.items[0], "tmp").exists());
+}
+
+#[test]
+fn competing_workers_to_same_new_destination_preserve_winner() {
+    let (dir, service, auth) = fixture();
+    let dest = dir.path().join("two-workers-dest");
+    fs::create_dir_all(&dest).unwrap();
+    let src_a = dir.path().join("worker-a.txt");
+    let src_b = dir.path().join("worker-b.txt");
+    write(&src_a, b"A".repeat(64 * 1024).as_slice());
+    write(&src_b, b"B".repeat(64 * 1024).as_slice());
+    let request_a = TransferRequest::new(TransferKind::Copy, vec![src_a.clone()], dest.clone());
+    let request_b = TransferRequest::new(TransferKind::Copy, vec![src_b.clone()], dest.clone());
+    let job_a = service.create_job(&auth, request_a, 1_981_100_300).unwrap();
+    let job_b = service.create_job(&auth, request_b, 1_981_100_301).unwrap();
+    service.start_job(&auth, job_a.id(), 1_981_100_302).unwrap();
+    service.start_job(&auth, job_b.id(), 1_981_100_303).unwrap();
+    let done_a = wait(&service, &auth, job_a.id());
+    let done_b = wait(&service, &auth, job_b.id());
+    let mut completed = 0;
+    for (done, src) in [(&done_a, &src_a), (&done_b, &src_b)] {
+        if done.state() == TransferJobState::Completed {
+            completed += 1;
+            let dest_file = dest.join(src.file_name().unwrap());
+            assert_eq!(fs::read(&dest_file).unwrap(), fs::read(src).unwrap());
+        } else {
+            assert_eq!(done.items[0].state, TransferItemState::Failed);
+        }
+    }
+    // Both targets are distinct names unless the sources share a name; use same name case below.
+    assert_eq!(completed, 2);
+    // Same destination file name from competing workers: exactly one wins.
+    let src_c = dir.path().join("shared.txt");
+    let src_d = dir.path().join("shared.txt");
+    let sub_c = dir.path().join("c");
+    let sub_d = dir.path().join("d");
+    fs::create_dir_all(&sub_c).unwrap();
+    fs::create_dir_all(&sub_d).unwrap();
+    let file_c = sub_c.join("shared.txt");
+    let file_d = sub_d.join("shared.txt");
+    write(&file_c, b"CONTENT-C");
+    write(&file_d, b"CONTENT-D");
+    let dest_two = dir.path().join("shared-dest");
+    fs::create_dir_all(&dest_two).unwrap();
+    let job_c = service
+        .create_job(
+            &auth,
+            TransferRequest::new(TransferKind::Copy, vec![file_c.clone()], dest_two.clone()),
+            1_981_100_310,
+        )
+        .unwrap();
+    let job_d = service
+        .create_job(
+            &auth,
+            TransferRequest::new(TransferKind::Copy, vec![file_d.clone()], dest_two.clone()),
+            1_981_100_311,
+        )
+        .unwrap();
+    service.start_job(&auth, job_c.id(), 1_981_100_312).unwrap();
+    service.start_job(&auth, job_d.id(), 1_981_100_313).unwrap();
+    let done_c = wait(&service, &auth, job_c.id());
+    let done_d = wait(&service, &auth, job_d.id());
+    let final_bytes = fs::read(dest_two.join("shared.txt")).unwrap();
+    assert!(final_bytes == b"CONTENT-C" || final_bytes == b"CONTENT-D");
+    let winners = [&done_c, &done_d]
+        .iter()
+        .filter(|job| job.state() == TransferJobState::Completed)
+        .count();
+    assert_eq!(winners, 1, "exactly one competing worker publishes");
+    let _ = (src_c, src_d);
+}
+
+fn dir_move_fixture(
+    dir: &tempfile::TempDir,
+) -> (PathBuf, PathBuf, FileTransferService, RoutingAuthorization) {
+    let source_root = dir.path().join("tree-src");
+    let dest = dir.path().join("tree-dest");
+    fs::create_dir_all(source_root.join("nested").join("sub")).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    write(&source_root.join("a.txt"), b"A-DATA");
+    write(&source_root.join("nested").join("b.txt"), b"B-DATA");
+    write(
+        &source_root.join("nested").join("sub").join("c.txt"),
+        b"C-DATA",
+    );
+    let profile = dir.path().join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    let profile_id = crate::session_store::profile_identity(&profile);
+    let store = SqliteTaskStore::open_for_profile(
+        profile.join(crate::session_store::SESSION_DATABASE_FILE),
+        &profile_id,
+    )
+    .unwrap();
+    let service = FileTransferService::new(store, profile_id, Some(dir.path().join("orders")));
+    let auth = RoutingAuthorization::owner();
+    (source_root, dest, service, auth)
+}
+
+#[test]
+fn new_child_after_verification_and_during_nested_cleanup_survives() {
+    for fault in [
+        TransferFault::AddSourceChildAfterVerify,
+        TransferFault::AddSourceChildDuringNestedCleanup,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (source_root, dest, service, auth) = dir_move_fixture(&dir);
+        let mut request =
+            TransferRequest::new(TransferKind::Move, vec![source_root.clone()], dest.clone());
+        request.options.max_attempts = 1;
+        request.options.fault = Some(fault);
+        let job = service.create_job(&auth, request, 1_981_200_000).unwrap();
+        service.start_job(&auth, job.id(), 1_981_200_001).unwrap();
+        let partial = wait(&service, &auth, job.id());
+        let root_item = &partial.items[0];
+        assert_eq!(root_item.state, TransferItemState::Failed, "{fault:?}");
+        assert_eq!(
+            root_item.error_code.as_deref(),
+            Some("cleanup_incomplete"),
+            "{fault:?}"
+        );
+        let message = root_item.error_message.as_deref().unwrap_or_default();
+        assert!(message.contains("retained"), "{fault:?}: {message}");
+        assert_eq!(
+            fs::read(dest.join("tree-src").join("a.txt")).unwrap(),
+            b"A-DATA"
+        );
+        assert_eq!(
+            fs::read(dest.join("tree-src").join("nested").join("b.txt")).unwrap(),
+            b"B-DATA"
+        );
+        assert_eq!(
+            fs::read(
+                dest.join("tree-src")
+                    .join("nested")
+                    .join("sub")
+                    .join("c.txt")
+            )
+            .unwrap(),
+            b"C-DATA"
+        );
+        let injected = if fault == TransferFault::AddSourceChildAfterVerify {
+            source_root.join(".rcux-injected-new-child")
+        } else {
+            source_root.join("nested").join(".rcux-injected-new-child")
+        };
+        assert!(
+            injected.exists(),
+            "{fault:?}: never-copied child must survive"
+        );
+        assert_eq!(
+            fs::read(&injected).unwrap(),
+            if fault == TransferFault::AddSourceChildAfterVerify {
+                b"new child after verification".as_slice()
+            } else {
+                b"new child during cleanup".as_slice()
+            }
+        );
+        assert!(source_root.exists(), "non-empty directory must remain");
+    }
+}
+
+#[test]
+fn partial_cleanup_error_is_retained_and_reported_with_actual_counts() {
+    let _hook_guard = hook_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (source_root, dest, service, auth) = dir_move_fixture(&dir);
+    let request = TransferRequest::new(TransferKind::Move, vec![source_root.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_200_100).unwrap();
+    let id = job.id();
+    let hooked = source_root.join("nested").join("b.txt");
+    let hooked_for_hook = hooked.clone();
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path == hooked_for_hook && path.is_file() {
+            let _ = fs::remove_file(path);
+            let _ = fs::create_dir(path);
+            let _ = fs::write(path.join("kept-in-dir.txt"), b"KEEP");
+        }
+    })));
+    service.start_job(&auth, id, 1_981_200_101).unwrap();
+    let partial = wait(&service, &auth, id);
+    set_cleanup_hook_for_test(None);
+    let item = &partial.items[0];
+    assert_eq!(item.state, TransferItemState::Failed);
+    assert_eq!(item.error_code.as_deref(), Some("cleanup_incomplete"));
+    let message = item.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("removed 2 file(s)"), "{message}");
+    assert!(message.contains("retained"), "{message}");
+    assert!(hooked.is_dir());
+    assert_eq!(fs::read(hooked.join("kept-in-dir.txt")).unwrap(), b"KEEP");
+    assert!(!source_root.join("a.txt").exists());
+    assert!(
+        !source_root
+            .join("nested")
+            .join("sub")
+            .join("c.txt")
+            .exists()
+    );
+    assert_eq!(
+        fs::read(dest.join("tree-src").join("nested").join("b.txt")).unwrap(),
+        b"B-DATA"
+    );
+    assert!(!source_root.join("nested").join("sub").exists());
+}
+
+#[test]
+fn stop_during_cleanup_and_restart_resume_completes_without_loss() {
+    let _hook_guard = hook_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (source_root, dest, service, auth) = dir_move_fixture(&dir);
+    let request = TransferRequest::new(TransferKind::Move, vec![source_root.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_200_200).unwrap();
+    let id = job.id();
+    let service_for_hook = service.clone();
+    let auth_for_hook = auth.clone();
+    let hook_root = source_root.clone();
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path.ends_with("a.txt") && path.starts_with(&hook_root) {
+            let _ = service_for_hook.request_stop(&auth_for_hook, id, 1_981_200_201);
+        }
+    })));
+    service.start_job(&auth, id, 1_981_200_202).unwrap();
+    let stopped = wait(&service, &auth, id);
+    set_cleanup_hook_for_test(None);
+    assert_eq!(stopped.state(), TransferJobState::Stopped);
+    assert_eq!(stopped.items[0].state, TransferItemState::Published);
+    assert_eq!(
+        fs::read(dest.join("tree-src").join("a.txt")).unwrap(),
+        b"A-DATA"
+    );
+    assert!(
+        source_root.join("a.txt").exists(),
+        "entry not removed after stop barrier"
+    );
+    // Reopen the persisted profile and resume cleanup.
+    let service2 = reopen_service(&dir);
+    let auth2 = RoutingAuthorization::owner();
+    service2.reconcile_startup(1_981_200_210).unwrap();
+    let after = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(after.state(), TransferJobState::Stopped);
+    service2.resume_job(&auth2, id, 1_981_200_211).unwrap();
+    let done = wait(&service2, &auth2, id);
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert!(!source_root.exists());
+    assert_eq!(
+        fs::read(dest.join("tree-src").join("nested").join("b.txt")).unwrap(),
+        b"B-DATA"
+    );
+    assert_eq!(
+        fs::read(
+            dest.join("tree-src")
+                .join("nested")
+                .join("sub")
+                .join("c.txt")
+        )
+        .unwrap(),
+        b"C-DATA"
+    );
+}
+
+#[cfg(windows)]
+fn lock_directory(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x0200_0000)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn lock_directory(path: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    path.to_path_buf()
+}
+
+#[cfg(unix)]
+fn unlock_directory(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+}
+
+#[cfg(windows)]
+fn unlock_directory(_path: &Path) {}
+
+#[test]
+fn cleanup_distinguishes_missing_source_from_unreadable_source() {
+    let (dir, service, auth) = fixture();
+    let source_root = dir.path().join("cleanup-src");
+    let dest = dir.path().join("cleanup-dest");
+    fs::create_dir_all(&source_root).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    write(&source_root.join("x.txt"), b"XDATA");
+    let request = TransferRequest::new(TransferKind::Move, vec![source_root.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_200_300).unwrap();
+    let record = service.load_record(job.id()).unwrap().unwrap();
+    let all_items = service.load_items(job.id()).unwrap();
+    let cancel = CancelToken::new();
+    // Unreadable source (locked directory / permissions) is distinct from absent.
+    let mut unreadable = all_items[0].clone();
+    unreadable.state = TransferItemState::Published;
+    unreadable.source_removed = false;
+    let locked_dir = lock_directory(&source_root);
+    let result = handle_directory_cleanup(
+        &service,
+        &record,
+        &mut unreadable,
+        &all_items,
+        &cancel,
+        &record.options,
+    );
+    drop(locked_dir);
+    unlock_directory(&source_root);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(unreadable.state, TransferItemState::Failed);
+    assert_eq!(unreadable.error_code.as_deref(), Some("source_incomplete"));
+    assert!(source_root.exists());
+    // Source already absent but destination evidence matches: reconcile as success.
+    let mut missing = all_items[0].clone();
+    missing.state = TransferItemState::Published;
+    missing.source_removed = false;
+    // Copy destination layout exists from planning target; create expected counterpart.
+    let target_file = dest.join("cleanup-src").join("x.txt");
+    fs::create_dir_all(target_file.parent().unwrap()).unwrap();
+    write(&target_file, b"XDATA");
+    let mut manifest_items = all_items.clone();
+    manifest_items[0].kind = "dir".into();
+    manifest_items[0].source_path = source_root.clone();
+    manifest_items[0].target_path = dest.join("cleanup-src");
+    manifest_items[0].state = TransferItemState::Succeeded;
+    manifest_items[1].state = TransferItemState::Succeeded;
+    manifest_items[1].target_path = target_file.clone();
+    manifest_items[1].size_bytes = 5;
+    fs::remove_dir_all(&source_root).unwrap();
+    handle_directory_cleanup(
+        &service,
+        &record,
+        &mut missing,
+        &manifest_items,
+        &cancel,
+        &record.options,
+    )
+    .unwrap();
+    assert_eq!(
+        missing.state,
+        TransferItemState::Succeeded,
+        "code={:?} message={:?} target={} exists={} file={}",
+        missing.error_code,
+        missing.error_message,
+        missing.target_path.display(),
+        missing.target_path.exists(),
+        target_file.exists()
+    );
+    assert!(missing.source_removed);
+    // Source absent AND destination evidence missing: uncertain, not success.
+    let mut uncertain = all_items[0].clone();
+    uncertain.state = TransferItemState::Published;
+    fs::remove_dir_all(&dest).unwrap();
+    handle_directory_cleanup(
+        &service,
+        &record,
+        &mut uncertain,
+        &manifest_items,
+        &cancel,
+        &record.options,
+    )
+    .unwrap();
+    assert_eq!(uncertain.state, TransferItemState::Failed);
+    assert_eq!(uncertain.error_code.as_deref(), Some("recovery_uncertain"));
+}
+
+#[test]
+fn priority_is_persisted_ordering_only_without_a_capacity_dispatcher() {
+    let (dir, service, auth) = fixture();
+    let low_src = dir.path().join("priority-low.bin");
+    let high_src = dir.path().join("priority-high.bin");
+    write(&low_src, &[b'L'; 200]);
+    write(&high_src, b"HIGH");
+    let low_dest = dir.path().join("priority-low-dest");
+    let high_dest = dir.path().join("priority-high-dest");
+    fs::create_dir_all(&low_dest).unwrap();
+    fs::create_dir_all(&high_dest).unwrap();
+    let mut low_request =
+        TransferRequest::new(TransferKind::Copy, vec![low_src.clone()], low_dest.clone());
+    low_request.options.priority = 1;
+    low_request.options.rate_limit_bytes_per_sec = Some(1);
+    low_request.options.max_attempts = 1;
+    let low = service
+        .create_job(&auth, low_request, 1_981_300_000)
+        .unwrap();
+    let mut high_request = TransferRequest::new(
+        TransferKind::Copy,
+        vec![high_src.clone()],
+        high_dest.clone(),
+    );
+    high_request.options.priority = 9;
+    high_request.options.max_attempts = 1;
+    let high = service
+        .create_job(&auth, high_request, 1_981_300_001)
+        .unwrap();
+    assert_eq!(
+        service.priority_order().unwrap(),
+        vec![high.id(), low.id()],
+        "priority_order is a persisted list ordering"
+    );
+    service.start_job(&auth, low.id(), 1_981_300_002).unwrap();
+    let mut guard = 0;
+    while service.live_progress(low.id()).is_none() && guard < 100 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        guard += 1;
+    }
+    assert!(service.live_progress(low.id()).is_some());
+    // There is no constrained-capacity dispatcher: a second started job runs concurrently and
+    // priority does not preempt or delay the existing worker. This records the display-only gap.
+    service.start_job(&auth, high.id(), 1_981_300_003).unwrap();
+    let done = wait(&service, &auth, high.id());
+    assert_eq!(
+        done.state(),
+        TransferJobState::Completed,
+        "{:?}",
+        done.grouped_exceptions()
+    );
+    assert!(
+        service.live_progress(low.id()).is_some(),
+        "low-priority worker still active concurrently; priority does not gate service"
+    );
+    assert_eq!(
+        fs::read(high_dest.join("priority-high.bin")).unwrap(),
+        b"HIGH"
+    );
+    service
+        .request_stop(&auth, low.id(), 1_981_300_004)
+        .unwrap();
+    let stopped = wait(&service, &auth, low.id());
+    assert_eq!(stopped.state(), TransferJobState::Stopped);
+}
+
+#[test]
+fn legacy_v20_same_volume_backup_candidates_are_reported_not_deleted_or_guessed() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("legacy.txt");
+    let dest = dir.path().join("legacy-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"OLD-ORIGINAL");
+    let request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_400_000).unwrap();
+    let record = service.load_record(job.id()).unwrap().unwrap();
+    let mut item = job.items[0].clone();
+    item.state = TransferItemState::Published;
+    item.recovery_phase = "none".into();
+    item.published = true;
+    item.stage_identity = None;
+    item.backup_path = None;
+    item.size_bytes = 12;
+    // Legacy v20 same-volume backup used an unpersisted pid/serial name. Remove source and target
+    // as if the crash happened around the rename; leave the candidate backup in place.
+    fs::remove_file(&src).unwrap();
+    let candidate = dest.join(".legacy.txt.rcux-bak-99999-1");
+    write(&candidate, b"OLD-ORIGINAL");
+    recover_item_state(&record, &mut item, 1_981_400_001);
+    assert_eq!(item.state, TransferItemState::Failed);
+    assert_eq!(item.error_code.as_deref(), Some("recovery_uncertain"));
+    let message = item.error_message.as_deref().unwrap_or_default();
+    assert!(
+        message.contains(&candidate.display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("preserved"), "{message}");
+    assert_eq!(fs::read(&candidate).unwrap(), b"OLD-ORIGINAL");
+    assert!(!dest.join("legacy.txt").exists());
 }

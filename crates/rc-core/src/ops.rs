@@ -131,6 +131,99 @@ pub enum TransferFault {
     DestinationLost,
     /// Simulate a directory enumeration failure while planning a nested directory.
     DirectoryReadError,
+    /// Simulate a process interruption immediately after the old destination becomes the backup.
+    InterruptAfterBackup,
+    /// Simulate a process interruption immediately after the staged replacement takes its name.
+    InterruptAfterStageRename,
+    /// Fail the staged-replacement rename after the old destination became the backup.
+    FailStageRename,
+    /// Fail both the staged-replacement rename and the rollback that should restore the backup.
+    FailStageRenameAndRollback,
+    /// Force the conservative exclusive-create publication fallback even when hard links work.
+    DisableHardLink,
+    /// Add an untracked source child after the final verification comparison, before cleanup.
+    AddSourceChildAfterVerify,
+    /// Add an untracked source child inside a nested directory during cleanup.
+    AddSourceChildDuringNestedCleanup,
+}
+
+/// Snapshot of a path used to prove a destination or backup is still the approved original.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileState {
+    pub exists: bool,
+    pub kind: String,
+    pub identity: Option<String>,
+    pub len: u64,
+    pub modified_nanos: Option<u64>,
+}
+
+/// Capture metadata including file identity for publication expectations and rollback proof.
+pub fn file_state(path: &Path) -> FileState {
+    match fs::symlink_metadata(path) {
+        Ok(md) => FileState {
+            exists: true,
+            kind: if md.file_type().is_symlink() {
+                "symlink".into()
+            } else if md.is_dir() {
+                "dir".into()
+            } else if md.is_file() {
+                "file".into()
+            } else {
+                "special".into()
+            },
+            identity: path_identity(path),
+            len: md.len(),
+            modified_nanos: md
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64),
+        },
+        Err(_) => FileState {
+            exists: false,
+            kind: "missing".into(),
+            identity: None,
+            len: 0,
+            modified_nanos: None,
+        },
+    }
+}
+
+/// Deterministic observation points for publication race tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublicationPoint {
+    StagingComplete,
+    BeforeBackupMove,
+    BackupMoved,
+    BeforeStageRename,
+    StageRenamed,
+}
+
+#[doc(hidden)]
+pub type PublicationHook = std::sync::Arc<dyn Fn(PublicationPoint, &Path) + Send + Sync>;
+type StageCreatedCallback<'a> = &'a mut dyn FnMut(&Path, Option<&str>) -> CoreResult<()>;
+
+fn publication_hook() -> &'static std::sync::Mutex<Option<PublicationHook>> {
+    static HOOK: std::sync::OnceLock<std::sync::Mutex<Option<PublicationHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Test-only hook consulted at publication boundaries. Tests must target a unique destination
+/// path and clear the hook afterwards; production code leaves it unset.
+#[doc(hidden)]
+pub fn set_publication_hook_for_test(hook: Option<PublicationHook>) {
+    *publication_hook().lock().unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+fn call_publication_hook(point: PublicationPoint, dest: &Path) {
+    let hook = publication_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(point, dest);
+    }
 }
 
 /// Options shared by copy and move.
@@ -158,6 +251,13 @@ pub struct TransferOptions {
     pub fault: Option<TransferFault>,
     /// Test-only: simulate a genuine cross-device move even on the same volume.
     pub force_cross_device: bool,
+    /// Snapshot the destination must still match at publication (proves the approved original
+    /// was not changed by a concurrent writer while the new content was being staged).
+    pub expected_target: Option<FileState>,
+    /// Leave a replaced destination's backup in place after successful publication so the durable
+    /// queue can persist confirmed publication first and then remove or preserve the backup with
+    /// ownership proof. Direct callers keep the default automatic cleanup.
+    pub keep_backup_until_cleanup: bool,
 }
 
 impl Default for TransferOptions {
@@ -174,6 +274,8 @@ impl Default for TransferOptions {
             rate_limit_bytes_per_sec: None,
             fault: None,
             force_cross_device: false,
+            expected_target: None,
+            keep_backup_until_cleanup: false,
         }
     }
 }
@@ -458,6 +560,11 @@ fn temp_sibling(dest: &Path, tag: &str) -> PathBuf {
 /// Safely replace `dest` with `stage`, preserving the previous destination if publication
 /// fails. When the caller supplies a persisted `backup_path`, it is used so a crash between the
 /// backup rename and publication can be recovered by the durable transfer job.
+///
+/// Publication checks the approved target snapshot again immediately before moving it aside and
+/// verifies the resulting backup; concurrent writer data is preserved rather than overwritten.
+/// With `keep_backup_until_cleanup` the proven backup is left in place for the durable queue to
+/// remove only after confirmed publication is persisted.
 pub fn publish_staged(
     stage: &Path,
     dest: &Path,
@@ -465,123 +572,289 @@ pub fn publish_staged(
     backup_path: Option<&Path>,
 ) -> CoreResult<Option<String>> {
     if opts.fault == Some(TransferFault::FailPublish) {
-        let _ = remove_path_if_exists(stage);
         return Err(CoreError::io(
             dest,
             std::io::Error::other("injected publication failure"),
         ));
     }
+    let original = file_state(dest);
+    call_publication_hook(PublicationPoint::StagingComplete, dest);
     let existing = path_exists(dest);
-    if existing && matches!(opts.overwrite, OverwriteMode::Fail | OverwriteMode::Skip) {
-        let _ = remove_path_if_exists(stage);
-        return Err(exists_error(dest));
+    if matches!(opts.overwrite, OverwriteMode::Fail | OverwriteMode::Skip) {
+        if existing {
+            return Err(exists_error(dest));
+        }
+        return publish_no_clobber(stage, dest, opts);
     }
-    if !existing && matches!(opts.overwrite, OverwriteMode::Fail | OverwriteMode::Skip) {
-        // Atomic no-clobber publication for create/rename modes: a competing job cannot be
-        // silently overwritten between the plan-time check and publication.
+    if let Some(expected) = &opts.expected_target {
+        let now = file_state(dest);
+        if now != *expected {
+            return Err(target_changed_error(
+                dest,
+                "changed after approval; competing data was preserved",
+            ));
+        }
+    }
+    if !existing {
+        // A fresh destination approved as Overwrite/Append (direct callers) still publishes with
+        // atomic no-clobber semantics; a queue-approved replacement expects the original target
+        // to exist and was rejected above when it disappeared.
+        return publish_no_clobber(stage, dest, opts);
+    }
+    let backup = backup_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| temp_sibling(dest, "bak"));
+    if path_exists(&backup) {
+        return Err(temp_conflict_error(
+            &backup,
+            "already exists; refusing to overwrite or delete it",
+        ));
+    }
+    let original_state = opts.expected_target.clone().unwrap_or(original);
+    call_publication_hook(PublicationPoint::BeforeBackupMove, dest);
+    if let Some(expected) = &opts.expected_target
+        && file_state(dest) != *expected
+    {
+        return Err(target_changed_error(
+            dest,
+            "changed immediately before publication; competing data was preserved",
+        ));
+    }
+    if let Err(error) = fs::rename(dest, &backup) {
+        return Err(CoreError::io(dest, error));
+    }
+    call_publication_hook(PublicationPoint::BackupMoved, dest);
+    if opts.fault == Some(TransferFault::InterruptAfterBackup) {
+        return Err(CoreError::Invalid(format!(
+            "publication_interrupted_after_backup: previous destination preserved at {}; new destination not published",
+            backup.display()
+        )));
+    }
+    let moved_state = file_state(&backup);
+    if moved_state != original_state {
+        // A concurrent writer changed the destination between the check and the rename. The
+        // moved file is the competing data (or an unrelated replacement); restore it rather than
+        // clobbering it, and preserve it if the destination path is occupied again.
+        return rollback_conflict_or_restore(
+            &backup,
+            dest,
+            "target_changed: destination changed before publication; competing data preserved",
+            opts,
+        );
+    }
+    call_publication_hook(PublicationPoint::BeforeStageRename, dest);
+    if path_exists(dest) {
+        return Err(CoreError::Invalid(format!(
+            "target_changed: new destination {} appeared during publication; previous destination preserved at {}",
+            dest.display(),
+            backup.display()
+        )));
+    }
+    let stage_rename_result = if matches!(
+        opts.fault,
+        Some(TransferFault::FailStageRename) | Some(TransferFault::FailStageRenameAndRollback)
+    ) {
+        Err(std::io::Error::other(
+            "injected publication failure after backup",
+        ))
+    } else {
+        fs::rename(stage, dest)
+    };
+    match stage_rename_result {
+        Ok(()) => {
+            call_publication_hook(PublicationPoint::StageRenamed, dest);
+            if opts.fault == Some(TransferFault::InterruptAfterStageRename) {
+                return Err(CoreError::Invalid(format!(
+                    "publication_interrupted_after_stage_rename: previous destination preserved at {}; destination has newly published bytes",
+                    backup.display()
+                )));
+            }
+            if opts.keep_backup_until_cleanup {
+                return Ok(None);
+            }
+            let backup_now = file_state(&backup);
+            if backup_now != original_state {
+                return Ok(Some(format!(
+                    "previous destination backup {} changed or disappeared during publication; preserved for review",
+                    backup.display()
+                )));
+            }
+            match remove_path_if_exists(&backup) {
+                Ok(()) => Ok(None),
+                Err(error) => Ok(Some(format!(
+                    "could not remove previous destination backup {}: {error}",
+                    backup.display()
+                ))),
+            }
+        }
+        Err(error) => {
+            if path_exists(dest) {
+                return Err(CoreError::Invalid(format!(
+                    "publication_rollback_failed: publication failed ({error}) and destination {} is now occupied; previous destination preserved at {}",
+                    dest.display(),
+                    backup.display()
+                )));
+            }
+            let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
+                Err(std::io::Error::other("injected rollback failure"))
+            } else {
+                fs::rename(&backup, dest)
+            };
+            match restored {
+                Ok(()) => Err(CoreError::io(dest, error)),
+                Err(restore_error) => Err(CoreError::Invalid(format!(
+                    "publication_rollback_failed: publication failed ({error}); rollback failed ({restore_error}); previous destination preserved at {}",
+                    backup.display()
+                ))),
+            }
+        }
+    }
+}
+
+fn target_changed_error(dest: &Path, detail: &str) -> CoreError {
+    CoreError::Invalid(format!(
+        "target_changed: destination {} {detail}",
+        dest.display()
+    ))
+}
+
+fn temp_conflict_error(path: &Path, detail: &str) -> CoreError {
+    CoreError::Invalid(format!(
+        "temp_path_conflict: temporary path {} {detail}",
+        path.display()
+    ))
+}
+
+fn rollback_conflict_or_restore(
+    backup: &Path,
+    dest: &Path,
+    reason: &str,
+    opts: &TransferOptions,
+) -> CoreResult<Option<String>> {
+    if path_exists(dest) {
+        return Err(CoreError::Invalid(format!(
+            "{reason}; previous destination preserved at {}; new destination {} was left untouched",
+            backup.display(),
+            dest.display()
+        )));
+    }
+    let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
+        Err(std::io::Error::other("injected rollback failure"))
+    } else {
+        fs::rename(backup, dest)
+    };
+    match restored {
+        Ok(()) => Err(CoreError::Invalid(reason.to_string())),
+        Err(error) => Err(CoreError::Invalid(format!(
+            "publication_rollback_failed: {reason}; rollback failed ({error}); previous destination preserved at {}",
+            backup.display()
+        ))),
+    }
+}
+
+fn publish_no_clobber(
+    stage: &Path,
+    dest: &Path,
+    opts: &TransferOptions,
+) -> CoreResult<Option<String>> {
+    if opts.fault != Some(TransferFault::DisableHardLink) {
         match fs::hard_link(stage, dest) {
             Ok(()) => {
                 let _ = remove_path_if_exists(stage);
                 return Ok(None);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = remove_path_if_exists(stage);
                 return Err(exists_error(dest));
             }
             Err(_) => {}
         }
-        if path_exists(dest) {
-            let _ = remove_path_if_exists(stage);
+    }
+    // Conservative fallback when atomic hard links are unavailable: reserve the destination with
+    // exclusive create (an existing or competing target makes this fail without touching it) and
+    // stream the staged bytes into the file this job exclusively created.
+    let mut output = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(exists_error(dest));
         }
-    }
-    let backup = if existing {
-        let backup = backup_path
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| temp_sibling(dest, "bak"));
-        if path_exists(&backup) {
-            let _ = remove_path_if_exists(stage);
-            return Err(CoreError::Invalid(format!(
-                "stale backup path {} already exists; refusing to overwrite evidence",
-                backup.display()
-            )));
-        }
-        if let Err(error) = fs::rename(dest, &backup) {
-            let _ = remove_path_if_exists(stage);
-            return Err(CoreError::io(dest, error));
-        }
-        Some(backup)
-    } else {
-        None
+        Err(error) => return Err(CoreError::io(dest, error)),
     };
-    if let Err(error) = fs::rename(stage, dest) {
-        if let Some(backup) = &backup {
-            let _ = fs::rename(backup, dest);
+    let reserved_identity = path_identity(dest);
+    let copy_result: CoreResult<()> = (|| {
+        let mut input = fs::File::open(stage).map_err(|e| CoreError::io(stage, e))?;
+        std::io::copy(&mut input, &mut output).map_err(|e| CoreError::io(dest, e))?;
+        output.flush().map_err(|e| CoreError::io(dest, e))?;
+        output.sync_all().map_err(|e| CoreError::io(dest, e))?;
+        Ok(())
+    })();
+    drop(output);
+    if let Err(error) = copy_result {
+        if reserved_identity.is_some() && path_identity(dest) == reserved_identity {
+            let _ = remove_path_if_exists(dest);
         }
-        let _ = remove_path_if_exists(stage);
-        return Err(CoreError::io(dest, error));
+        return Err(error);
     }
-    let mut warning = None;
-    if let Some(backup) = backup
-        && let Err(error) = remove_path_if_exists(&backup)
+    if let Ok(metadata) = fs::metadata(stage) {
+        let _ = fs::set_permissions(dest, metadata.permissions());
+        if let Ok(modified) = metadata.modified() {
+            let _ = set_mtime(dest, modified);
+        }
+    }
+    let _ = remove_path_if_exists(stage);
+    Ok(None)
+}
+
+fn cleanup_created_stage(stage: &Path, identity: Option<&str>) {
+    if let Some(identity) = identity
+        && path_identity(stage).as_deref() == Some(identity)
     {
-        warning = Some(format!(
-            "could not remove previous destination backup {}: {error}",
-            backup.display()
-        ));
+        let _ = remove_path_if_exists(stage);
     }
-    Ok(warning)
 }
 
-fn copy_file_atomic(
-    src: &Path,
-    dest: &Path,
-    opts: &TransferOptions,
-    cancel: &CancelToken,
-    progress: &mut Option<&mut ProgressFn<'_>>,
-    outcome: &mut TransferOutcome,
-) -> CoreResult<u64> {
-    let stage = temp_sibling(dest, "tmp");
-    let backup = temp_sibling(dest, "bak");
-    let mut warnings = Vec::new();
-    let copied = copy_file_with_staging(
-        src,
-        dest,
-        &stage,
-        &backup,
-        opts,
-        cancel,
-        progress,
-        &mut warnings,
-    )?;
-    outcome.warnings.extend(warnings);
-    Ok(copied)
-}
-
-/// Copy one regular file through caller-owned stage/backup paths. The durable transfer queue
-/// generates and persists these paths itself so interrupted jobs can clean only proven
-/// job-owned temporary data and recover a backup safely.
+/// Stage one regular file copy through a caller-owned path without publishing it. The optional
+/// callback runs immediately after exclusive creation with the created file's identity so the
+/// durable queue can persist ownership proof before any bytes are written.
 #[allow(clippy::too_many_arguments)]
-pub fn copy_file_with_staging(
+pub fn stage_file_copy(
     src: &Path,
     dest: &Path,
     stage: &Path,
-    backup: &Path,
     opts: &TransferOptions,
     cancel: &CancelToken,
     progress: &mut Option<&mut ProgressFn<'_>>,
     warnings: &mut Vec<String>,
+    on_stage_created: Option<StageCreatedCallback<'_>>,
 ) -> CoreResult<u64> {
     use std::io::{Seek, SeekFrom};
     let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
-    if let Err(error) = remove_path_if_exists(stage) {
-        let _ = error;
-    }
-    let mut output = fs::OpenOptions::new()
+    let mut output = match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(stage)
-        .map_err(|e| CoreError::io(stage, e))?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(temp_conflict_error(
+                stage,
+                "already exists; refusing to reuse or delete it",
+            ));
+        }
+        Err(error) => return Err(CoreError::io(stage, error)),
+    };
+    let stage_identity = path_identity(stage);
+    if let Some(callback) = on_stage_created {
+        let result = callback(stage, stage_identity.as_deref());
+        if let Err(error) = result {
+            drop(output);
+            cleanup_created_stage(stage, stage_identity.as_deref());
+            return Err(error);
+        }
+    }
     let buffer_size = opts.buffer_size.max(1);
     let mut buf = vec![0u8; buffer_size];
     let mut written = 0u64;
@@ -638,29 +911,73 @@ pub fn copy_file_with_staging(
     })();
     drop(output);
     if let Err(error) = write_result {
-        let _ = remove_path_if_exists(stage);
+        cleanup_created_stage(stage, stage_identity.as_deref());
         return Err(error);
     }
     drop(input);
     if opts.verify
         && let Err(error) = verify_same_contents(src, stage)
     {
-        let _ = remove_path_if_exists(stage);
+        cleanup_created_stage(stage, stage_identity.as_deref());
         return Err(error);
     }
     let meta = metadata_to_preserve(src, opts);
     apply_staged_metadata(stage, &meta, warnings);
-    let publish_warning = match publish_staged(stage, dest, opts, Some(backup)) {
-        Ok(warning) => warning,
-        Err(error) => {
-            let _ = remove_path_if_exists(stage);
-            return Err(error);
-        }
-    };
-    if let Some(warning) = publish_warning {
-        warnings.push(warning);
-    }
     Ok(written)
+}
+
+/// Copy one regular file through caller-owned stage/backup paths. The durable transfer queue uses
+/// the staged/publication phases directly; this wrapper keeps the shared operation-layer contract.
+#[allow(clippy::too_many_arguments)]
+pub fn copy_file_with_staging(
+    src: &Path,
+    dest: &Path,
+    stage: &Path,
+    backup: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+    progress: &mut Option<&mut ProgressFn<'_>>,
+    warnings: &mut Vec<String>,
+) -> CoreResult<u64> {
+    let written = stage_file_copy(src, dest, stage, opts, cancel, progress, warnings, None)?;
+    let stage_identity = path_identity(stage);
+    match publish_staged(stage, dest, opts, Some(backup)) {
+        Ok(warning) => {
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            Ok(written)
+        }
+        Err(error) => {
+            cleanup_created_stage(stage, stage_identity.as_deref());
+            Err(error)
+        }
+    }
+}
+
+fn copy_file_atomic(
+    src: &Path,
+    dest: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+    progress: &mut Option<&mut ProgressFn<'_>>,
+    outcome: &mut TransferOutcome,
+) -> CoreResult<u64> {
+    let stage = temp_sibling(dest, "tmp");
+    let backup = temp_sibling(dest, "bak");
+    let mut warnings = Vec::new();
+    let copied = copy_file_with_staging(
+        src,
+        dest,
+        &stage,
+        &backup,
+        opts,
+        cancel,
+        progress,
+        &mut warnings,
+    )?;
+    outcome.warnings.extend(warnings);
+    Ok(copied)
 }
 
 fn append_file_atomic(
@@ -688,25 +1005,42 @@ fn append_file_atomic(
     Ok((copied, warnings))
 }
 
-/// Append through a staged full-content replacement so failure or cancellation preserves the
-/// original destination and a crash never produces a blindly replayed partial append.
+/// Stage the full result of an append (existing destination bytes followed by source bytes)
+/// without publishing it. The original destination is not opened for writing.
 #[allow(clippy::too_many_arguments)]
-pub fn append_file_with_staging(
+pub fn stage_append_file(
     src: &Path,
     dest: &Path,
     stage: &Path,
-    backup: &Path,
     opts: &TransferOptions,
     cancel: &CancelToken,
     progress: &mut Option<&mut ProgressFn<'_>>,
     warnings: &mut Vec<String>,
+    on_stage_created: Option<StageCreatedCallback<'_>>,
 ) -> CoreResult<u64> {
-    let _ = remove_path_if_exists(stage);
-    let mut stage_file = fs::OpenOptions::new()
+    let mut stage_file = match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(stage)
-        .map_err(|e| CoreError::io(stage, e))?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(temp_conflict_error(
+                stage,
+                "already exists; refusing to reuse or delete it",
+            ));
+        }
+        Err(error) => return Err(CoreError::io(stage, error)),
+    };
+    let stage_identity = path_identity(stage);
+    if let Some(callback) = on_stage_created {
+        let result = callback(stage, stage_identity.as_deref());
+        if let Err(error) = result {
+            drop(stage_file);
+            cleanup_created_stage(stage, stage_identity.as_deref());
+            return Err(error);
+        }
+    }
     let mut existing_bytes = 0u64;
     if path_exists(dest) {
         let mut existing = fs::File::open(dest).map_err(|e| CoreError::io(dest, e))?;
@@ -777,28 +1111,47 @@ pub fn append_file_with_staging(
     drop(stage_file);
     drop(input);
     if let Err(error) = write_result {
-        let _ = remove_path_if_exists(stage);
+        cleanup_created_stage(stage, stage_identity.as_deref());
         return Err(error);
     }
     if opts.verify
         && let Err(error) = verify_append_stage(dest, src, stage)
     {
-        let _ = remove_path_if_exists(stage);
+        cleanup_created_stage(stage, stage_identity.as_deref());
         return Err(error);
     }
     let meta = metadata_to_preserve(src, opts);
     apply_staged_metadata(stage, &meta, warnings);
-    let publish_warning = match publish_staged(stage, dest, opts, Some(backup)) {
-        Ok(warning) => warning,
-        Err(error) => {
-            let _ = remove_path_if_exists(stage);
-            return Err(error);
-        }
-    };
-    if let Some(warning) = publish_warning {
-        warnings.push(warning);
-    }
     Ok(written)
+}
+
+/// Append through a staged full-content replacement so failure or cancellation preserves the
+/// original destination and a crash never produces a blindly replayed partial append.
+#[allow(clippy::too_many_arguments)]
+pub fn append_file_with_staging(
+    src: &Path,
+    dest: &Path,
+    stage: &Path,
+    backup: &Path,
+    opts: &TransferOptions,
+    cancel: &CancelToken,
+    progress: &mut Option<&mut ProgressFn<'_>>,
+    warnings: &mut Vec<String>,
+) -> CoreResult<u64> {
+    let written = stage_append_file(src, dest, stage, opts, cancel, progress, warnings, None)?;
+    let stage_identity = path_identity(stage);
+    match publish_staged(stage, dest, opts, Some(backup)) {
+        Ok(warning) => {
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            Ok(written)
+        }
+        Err(error) => {
+            cleanup_created_stage(stage, stage_identity.as_deref());
+            Err(error)
+        }
+    }
 }
 
 fn fault_write_error(fault: TransferFault, dest: &Path) -> CoreResult<()> {
@@ -1152,6 +1505,290 @@ pub fn volume_identity(path: &Path) -> Option<String> {
 
 /// Compact deterministic fingerprint of a directory tree (names, kinds, sizes and modification
 /// times) used to detect newly added, removed or changed source children before source deletion.
+/// Bounded source cleanup for a verified cross-device move. Only entries present in the verified
+/// source snapshot with a valid published counterpart are removed; unknown children, changed
+/// entries, unreadable directories and failed removals are retained and reported. Directories are
+/// removed only when empty.
+fn remove_verified_move_source(
+    src: &Path,
+    target: &Path,
+    expected: &[TreeEntry],
+    cancel: &CancelToken,
+    opts: &TransferOptions,
+) -> CoreResult<()> {
+    if opts.fault == Some(TransferFault::AddSourceChildAfterVerify)
+        && fs::symlink_metadata(src).is_ok_and(|md| md.is_dir())
+    {
+        let _ = fs::write(src.join(".rcux-injected-new-child"), b"new child");
+    }
+    let mut expected_map: std::collections::BTreeMap<PathBuf, &TreeEntry> =
+        std::collections::BTreeMap::new();
+    for entry in expected {
+        expected_map.insert(entry.relative.clone(), entry);
+    }
+    let mut report = VerifiedCleanupReport::default();
+    let md = fs::symlink_metadata(src).map_err(|e| CoreError::io(src, e))?;
+    if md.is_dir() && !md.file_type().is_symlink() {
+        let mut nested_injected = false;
+        let removed_root = verified_cleanup_dir(
+            src,
+            target,
+            Path::new(""),
+            &expected_map,
+            cancel,
+            opts,
+            &mut report,
+            &mut nested_injected,
+        )?;
+        if removed_root {
+            report.removed_dirs += 1;
+        }
+    } else {
+        let expected_entry = expected_map.get(Path::new(""));
+        let kind = if md.file_type().is_symlink() {
+            "symlink"
+        } else {
+            "file"
+        };
+        let matches =
+            expected_entry.is_some_and(|entry| entry.kind == kind && entry.size == md.len());
+        if !matches {
+            report.retained.push((
+                src.to_path_buf(),
+                "entry changed or was not part of the verified snapshot".into(),
+            ));
+        } else if let Err(error) = verify_tree_equal(src, target) {
+            report.retained.push((
+                src.to_path_buf(),
+                format!("published counterpart did not verify: {error}"),
+            ));
+        } else {
+            match remove_file_or_link(src) {
+                Ok(()) => report.removed_files += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    report.absent += 1;
+                }
+                Err(error) => {
+                    report.errors.push(format!("{}: {error}", src.display()));
+                    report.retained.push((src.to_path_buf(), error.to_string()));
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    if !report.retained.is_empty() || !report.errors.is_empty() {
+        let sample: Vec<String> = report
+            .retained
+            .iter()
+            .take(8)
+            .map(|(path, reason)| format!("{} ({reason})", path.display()))
+            .collect();
+        let more = report.retained.len().saturating_sub(sample.len());
+        return Err(CoreError::Invalid(format!(
+            "cleanup_incomplete: removed {} file(s) and {} dir(s); retained {} entr{} [{}]{}; errors: {}; both copies remain or may partially remain",
+            report.removed_files,
+            report.removed_dirs,
+            report.retained.len(),
+            if report.retained.len() == 1 {
+                "y"
+            } else {
+                "ies"
+            },
+            sample.join("; "),
+            if more > 0 {
+                format!("; and {more} more")
+            } else {
+                String::new()
+            },
+            if report.errors.is_empty() {
+                "none".to_string()
+            } else {
+                report.errors.join(" | ")
+            }
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct VerifiedCleanupReport {
+    removed_files: u64,
+    removed_dirs: u64,
+    absent: u64,
+    retained: Vec<(PathBuf, String)>,
+    errors: Vec<String>,
+}
+
+fn remove_file_or_link(path: &Path) -> std::io::Result<()> {
+    let md = fs::symlink_metadata(path)?;
+    if md.is_dir() && !md.file_type().is_symlink() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verified_cleanup_dir(
+    src_dir: &Path,
+    target_dir: &Path,
+    relative: &Path,
+    expected: &std::collections::BTreeMap<PathBuf, &TreeEntry>,
+    cancel: &CancelToken,
+    opts: &TransferOptions,
+    report: &mut VerifiedCleanupReport,
+    nested_injected: &mut bool,
+) -> CoreResult<bool> {
+    if opts.fault == Some(TransferFault::AddSourceChildDuringNestedCleanup)
+        && !*nested_injected
+        && !relative.as_os_str().is_empty()
+    {
+        let _ = fs::write(
+            src_dir.join(".rcux-injected-new-child"),
+            b"new child during cleanup",
+        );
+        *nested_injected = true;
+    }
+    let entries = match fs::read_dir(src_dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            let message = format!("source directory cannot be read: {error}");
+            report
+                .errors
+                .push(format!("{}: {error}", src_dir.display()));
+            report.retained.push((src_dir.to_path_buf(), message));
+            return Ok(false);
+        }
+    };
+    for entry in entries {
+        cancel.checkpoint()?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                report
+                    .errors
+                    .push(format!("{}: {error}", src_dir.display()));
+                report
+                    .retained
+                    .push((src_dir.to_path_buf(), error.to_string()));
+                continue;
+            }
+        };
+        let path = entry.path();
+        let child_relative = relative.join(entry.file_name());
+        let target_path = target_dir.join(entry.file_name());
+        let md = match fs::symlink_metadata(&path) {
+            Ok(md) => md,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                report.absent += 1;
+                continue;
+            }
+            Err(error) => {
+                report.errors.push(format!("{}: {error}", path.display()));
+                report.retained.push((path, error.to_string()));
+                continue;
+            }
+        };
+        let kind = if md.file_type().is_symlink() {
+            "symlink"
+        } else if md.is_dir() {
+            "dir"
+        } else if md.is_file() {
+            "file"
+        } else {
+            "special"
+        };
+        let Some(expected_entry) = expected.get(&child_relative) else {
+            report.retained.push((
+                path.clone(),
+                "untracked or newly added during cleanup; not copied and preserved".into(),
+            ));
+            continue;
+        };
+        if expected_entry.kind != kind || (kind != "dir" && expected_entry.size != md.len()) {
+            report.retained.push((
+                path.clone(),
+                "source entry changed after verification; preserved".into(),
+            ));
+            continue;
+        }
+        if kind == "dir" {
+            match verified_cleanup_dir(
+                &path,
+                &target_path,
+                &child_relative,
+                expected,
+                cancel,
+                opts,
+                report,
+                nested_injected,
+            ) {
+                Ok(true) => report.removed_dirs += 1,
+                Ok(false) => {}
+                Err(error) => return Err(error),
+            }
+        } else {
+            if let Err(error) = verify_tree_equal(&path, &target_path) {
+                report.retained.push((
+                    path.clone(),
+                    format!("published counterpart did not verify: {error}"),
+                ));
+                continue;
+            }
+            match remove_file_or_link(&path) {
+                Ok(()) => report.removed_files += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    report.absent += 1;
+                }
+                Err(error) => {
+                    report.errors.push(format!("{}: {error}", path.display()));
+                    report.retained.push((path, error.to_string()));
+                }
+            }
+        }
+    }
+    match fs::read_dir(src_dir) {
+        Ok(mut remaining) => {
+            if remaining.next().is_some() {
+                if !report.retained.iter().any(|(path, _)| path == src_dir) {
+                    report.retained.push((
+                        src_dir.to_path_buf(),
+                        "directory not empty; uncertain entries preserved".into(),
+                    ));
+                }
+                return Ok(false);
+            }
+        }
+        Err(error) => {
+            report
+                .errors
+                .push(format!("{}: {error}", src_dir.display()));
+            report
+                .retained
+                .push((src_dir.to_path_buf(), error.to_string()));
+            return Ok(false);
+        }
+    }
+    match fs::remove_dir(src_dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            report.absent += 1;
+            Ok(true)
+        }
+        Err(error) => {
+            report
+                .errors
+                .push(format!("{}: {error}", src_dir.display()));
+            report
+                .retained
+                .push((src_dir.to_path_buf(), error.to_string()));
+            Ok(false)
+        }
+    }
+}
+
 pub fn tree_fingerprint(root: &Path) -> CoreResult<String> {
     let md = fs::symlink_metadata(root).map_err(|e| CoreError::io(root, e))?;
     if !md.is_dir() || md.file_type().is_symlink() {
@@ -1424,10 +2061,11 @@ pub fn move_path(
         && !opts.force_cross_device
         && opts.fault != Some(TransferFault::ForceCrossDevice)
     {
-        match same_volume_rename(src, &target, opts, cancel) {
-            Ok(outcome) => return Ok(outcome),
-            Err(RenameAttempt::CrossDevice) => {}
-            Err(RenameAttempt::Failed(error)) => return Err(error),
+        let backup = temp_sibling(&target, "bak");
+        match same_volume_move_managed(src, &target, &backup, opts, cancel) {
+            SameVolumeMove::Moved(outcome) => return Ok(outcome),
+            SameVolumeMove::CrossDevice => {}
+            SameVolumeMove::Failed(error) => return Err(error),
         }
     }
     // Cross-device move (or Append move): copy, verify content, recheck the source snapshot,
@@ -1480,12 +2118,12 @@ pub fn move_path(
             src.display()
         )));
     }
-    if let Err(error) = remove(src, cancel) {
+    if let Err(error) = remove_verified_move_source(src, &target, &source_snapshot, cancel, opts) {
         if error.is_cancelled() {
             return Err(error);
         }
         return Err(CoreError::Invalid(format!(
-            "destination {} published but source cleanup failed; both copies remain: {error}",
+            "destination {} published but source cleanup failed; both copies remain or may partially remain: {error}",
             target.display()
         )));
     }
@@ -1503,74 +2141,224 @@ pub enum SameVolumeMove {
     Failed(CoreError),
 }
 
-/// Try the safe same-volume rename path for one source. The queue uses this for single files
-/// and keeps the cross-device copy+verify+remove path for genuine cross-device moves.
+/// Try the safe same-volume rename path for one source. Direct callers use an automatically
+/// named backup; the durable queue uses [`same_volume_move_managed`] with its persisted backup
+/// path so interruption at the backup boundary remains recoverable after restart.
 pub fn same_volume_move(
     src: &Path,
     target: &Path,
     opts: &TransferOptions,
     cancel: &CancelToken,
 ) -> SameVolumeMove {
-    match same_volume_rename(src, target, opts, cancel) {
-        Ok(outcome) => SameVolumeMove::Moved(outcome),
-        Err(RenameAttempt::CrossDevice) => SameVolumeMove::CrossDevice,
-        Err(RenameAttempt::Failed(error)) => SameVolumeMove::Failed(error),
-    }
+    let backup = temp_sibling(target, "bak");
+    let mut direct = opts.clone();
+    direct.keep_backup_until_cleanup = false;
+    same_volume_move_managed(src, target, &backup, &direct, cancel)
 }
 
-enum RenameAttempt {
-    CrossDevice,
-    Failed(CoreError),
-}
-
-fn same_volume_rename(
+/// Same-volume rename with a caller-owned backup path. The backup is left in place on success
+/// when `keep_backup_until_cleanup` is set so the caller can persist confirmed publication before
+/// cleaning the proven previous destination.
+pub fn same_volume_move_managed(
     src: &Path,
     target: &Path,
+    backup: &Path,
     opts: &TransferOptions,
     cancel: &CancelToken,
-) -> std::result::Result<TransferOutcome, RenameAttempt> {
-    cancel.checkpoint().map_err(RenameAttempt::Failed)?;
+) -> SameVolumeMove {
+    if let Err(error) = cancel.checkpoint() {
+        return SameVolumeMove::Failed(error);
+    }
     if opts.fault == Some(TransferFault::FailPublish) {
-        return Err(RenameAttempt::Failed(CoreError::io(
+        return SameVolumeMove::Failed(CoreError::io(
             target,
             std::io::Error::other("injected publication failure"),
-        )));
+        ));
+    }
+    call_publication_hook(PublicationPoint::StagingComplete, target);
+    if let (Some(source_volume), Some(target_volume)) = (
+        volume_identity(src.parent().unwrap_or(src)),
+        volume_identity(target.parent().unwrap_or(target)),
+    ) && !source_volume.is_empty()
+        && !target_volume.is_empty()
+        && source_volume != target_volume
+    {
+        return SameVolumeMove::CrossDevice;
+    }
+    let original_state = file_state(target);
+    if let Some(expected) = &opts.expected_target
+        && original_state != *expected
+    {
+        return SameVolumeMove::Failed(target_changed_error(
+            target,
+            "changed after approval; competing data was preserved",
+        ));
     }
     let existing = path_exists(target);
-    let backup = if existing {
-        let backup = temp_sibling(target, "bak");
-        if let Err(error) = fs::rename(target, &backup) {
-            return Err(RenameAttempt::Failed(CoreError::io(target, error)));
+    if existing {
+        if path_exists(backup) {
+            return SameVolumeMove::Failed(temp_conflict_error(
+                backup,
+                "already exists; refusing to overwrite or delete it",
+            ));
         }
-        Some(backup)
+        call_publication_hook(PublicationPoint::BeforeBackupMove, target);
+        if let Some(expected) = &opts.expected_target
+            && file_state(target) != *expected
+        {
+            return SameVolumeMove::Failed(target_changed_error(
+                target,
+                "changed immediately before publication; competing data was preserved",
+            ));
+        }
+        if let Err(error) = fs::rename(target, backup) {
+            return SameVolumeMove::Failed(CoreError::io(target, error));
+        }
+        call_publication_hook(PublicationPoint::BackupMoved, target);
+        if opts.fault == Some(TransferFault::InterruptAfterBackup) {
+            return SameVolumeMove::Failed(CoreError::Invalid(format!(
+                "publication_interrupted_after_backup: previous destination preserved at {}",
+                backup.display()
+            )));
+        }
+        let expected_original = opts
+            .expected_target
+            .clone()
+            .unwrap_or_else(|| original_state.clone());
+        let moved_state = file_state(backup);
+        if moved_state != expected_original {
+            return SameVolumeMove::Failed(rollback_rename_error(
+                backup,
+                target,
+                "target_changed: destination changed during publication; competing data preserved",
+                opts,
+            ));
+        }
+    }
+    call_publication_hook(PublicationPoint::BeforeStageRename, target);
+    if path_exists(target) {
+        return SameVolumeMove::Failed(CoreError::Invalid(format!(
+            "target_changed: new destination {} appeared during publication; previous destination preserved at {}",
+            target.display(),
+            backup.display()
+        )));
+    }
+    let rename_result = if matches!(
+        opts.fault,
+        Some(TransferFault::FailStageRename) | Some(TransferFault::FailStageRenameAndRollback)
+    ) {
+        Err(std::io::Error::other(
+            "injected publication failure after backup",
+        ))
     } else {
-        None
+        fs::rename(src, target)
     };
-    match fs::rename(src, target) {
+    match rename_result {
         Ok(()) => {
-            if let Some(backup) = backup {
-                let _ = remove_path_if_exists(&backup);
+            call_publication_hook(PublicationPoint::StageRenamed, target);
+            if opts.fault == Some(TransferFault::InterruptAfterStageRename) {
+                return SameVolumeMove::Failed(CoreError::Invalid(format!(
+                    "publication_interrupted_after_stage_rename: previous destination preserved at {}; source renamed to destination",
+                    backup.display()
+                )));
             }
-            let (bytes, files) = measure(target, cancel).map_err(RenameAttempt::Failed)?;
-            Ok(TransferOutcome {
+            let mut warnings = Vec::new();
+            if existing {
+                let original_state = opts.expected_target.clone().unwrap_or(original_state);
+                if opts.keep_backup_until_cleanup {
+                    // Caller persists confirmed publication first, then removes or preserves.
+                } else {
+                    let backup_now = file_state(backup);
+                    if backup_now != original_state {
+                        warnings.push(format!(
+                            "previous destination backup {} changed or disappeared during publication; preserved for review",
+                            backup.display()
+                        ));
+                    } else if let Err(error) = remove_path_if_exists(backup) {
+                        warnings.push(format!(
+                            "could not remove previous destination backup {}: {error}",
+                            backup.display()
+                        ));
+                    }
+                }
+            }
+            let (bytes, files) = match measure(target, cancel) {
+                Ok(measured) => measured,
+                Err(error) => return SameVolumeMove::Failed(error),
+            };
+            SameVolumeMove::Moved(TransferOutcome {
                 files,
                 dirs: 0,
                 bytes,
                 skipped: 0,
                 written: vec![target.to_path_buf()],
+                warnings,
                 ..Default::default()
             })
         }
         Err(error) => {
-            if let Some(backup) = backup {
-                let _ = fs::rename(&backup, target);
-            }
-            if is_cross_device_error(&error) {
-                Err(RenameAttempt::CrossDevice)
+            let is_cross = is_cross_device_error(&error);
+            let rollback_error_value = if existing {
+                if path_exists(target) {
+                    Some(CoreError::Invalid(format!(
+                        "publication_rollback_failed: publication failed ({error}) and destination {} is now occupied; previous destination preserved at {}",
+                        target.display(),
+                        backup.display()
+                    )))
+                } else {
+                    let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback)
+                    {
+                        Err(std::io::Error::other("injected rollback failure"))
+                    } else {
+                        fs::rename(backup, target)
+                    };
+                    match restored {
+                        Ok(()) => None,
+                        Err(restore_error) => Some(CoreError::Invalid(format!(
+                            "publication_rollback_failed: publication failed ({error}); rollback failed ({restore_error}); previous destination preserved at {}",
+                            backup.display()
+                        ))),
+                    }
+                }
             } else {
-                Err(RenameAttempt::Failed(CoreError::io(src, error)))
+                None
+            };
+            if let Some(rollback_error_value) = rollback_error_value {
+                return SameVolumeMove::Failed(rollback_error_value);
+            }
+            if is_cross {
+                SameVolumeMove::CrossDevice
+            } else {
+                SameVolumeMove::Failed(CoreError::io(src, error))
             }
         }
+    }
+}
+
+fn rollback_rename_error(
+    backup: &Path,
+    target: &Path,
+    reason: &str,
+    opts: &TransferOptions,
+) -> CoreError {
+    if path_exists(target) {
+        return CoreError::Invalid(format!(
+            "{reason}; previous destination preserved at {}; new destination {} was left untouched",
+            backup.display(),
+            target.display()
+        ));
+    }
+    let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
+        Err(std::io::Error::other("injected rollback failure"))
+    } else {
+        fs::rename(backup, target)
+    };
+    match restored {
+        Ok(()) => CoreError::Invalid(reason.to_string()),
+        Err(error) => CoreError::Invalid(format!(
+            "publication_rollback_failed: {reason}; rollback failed ({error}); previous destination preserved at {}",
+            backup.display()
+        )),
     }
 }
 

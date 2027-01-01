@@ -630,6 +630,8 @@ pub struct Model {
     pub dismissed_transfer_jobs: std::collections::BTreeSet<u64>,
     /// Last time the durable transfer snapshots were refreshed from SQLite.
     pub(crate) last_transfer_poll: Option<std::time::Instant>,
+    /// Planning/persistence jobs running off the GUI thread (F5/F6 dialog path).
+    pub(crate) pending_transfer_plans: Vec<file_transfers::PendingTransferPlan>,
     /// Counter for operation ids.
     pub next_job_id: u64,
     /// The MCP client panel is open.
@@ -1245,6 +1247,7 @@ impl Model {
             reported_transfer_jobs: std::collections::BTreeSet::new(),
             dismissed_transfer_jobs: std::collections::BTreeSet::new(),
             last_transfer_poll: None,
+            pending_transfer_plans: Vec::new(),
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,

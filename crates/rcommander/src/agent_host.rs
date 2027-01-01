@@ -262,12 +262,53 @@ impl rc_agent::FileManagerHost for HostBridge {
                 dest.to_string(),
             )
         };
-        model.run_transfer(&state);
+        let outcome = model.run_transfer(&state);
+        if !matches!(outcome, crate::model::CommandOutcome::Ok) {
+            let message = match outcome {
+                crate::model::CommandOutcome::Failed(message) => message,
+                _ => "transfer did not complete".to_string(),
+            };
+            return Err(message);
+        }
+        let Some(job) = model
+            .file_transfer_jobs
+            .iter()
+            .max_by_key(|job| job.record.id)
+        else {
+            return Err("transfer did not produce a durable job".to_string());
+        };
+        let succeeded = |item: &&rc_runtime::file_transfers::FileTransferItem| {
+            item.state == rc_runtime::file_transfers::TransferItemState::Succeeded
+        };
+        let files = job
+            .items
+            .iter()
+            .filter(|item| item.kind != "dir")
+            .filter(succeeded)
+            .count() as u64;
+        let dirs = job
+            .items
+            .iter()
+            .filter(|item| item.kind == "dir")
+            .filter(succeeded)
+            .count() as u64;
+        let bytes = job
+            .items
+            .iter()
+            .filter(|item| item.kind != "dir")
+            .filter(succeeded)
+            .map(|item| item.size_bytes)
+            .sum();
+        let skipped = job
+            .items
+            .iter()
+            .filter(|item| item.state == rc_runtime::file_transfers::TransferItemState::Skipped)
+            .count() as u64;
         Ok(rc_agent::HostOpResult {
-            files: sources.len() as u64,
-            dirs: 0,
-            bytes: 0,
-            skipped: 0,
+            files,
+            dirs,
+            bytes,
+            skipped,
         })
     }
 
@@ -446,6 +487,36 @@ mod tests {
             .unwrap();
         assert_eq!(selected, 1);
         assert_eq!(host.selection(None).unwrap(), vec!["a.txt".to_string()]);
+    }
+
+    #[test]
+    fn mcp_copy_host_reports_real_counts_and_collision_errors() {
+        let (dir, host) = fixture();
+        let out = dir.path().join("mcp-out");
+        std::fs::create_dir_all(&out).unwrap();
+        let source = dir.path().join("a.txt").to_string_lossy().to_string();
+        let result = host
+            .copy(
+                std::slice::from_ref(&source),
+                &out.to_string_lossy(),
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(result.files, 1);
+        assert_eq!(result.dirs, 0);
+        assert_eq!(result.bytes, 5);
+        assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"hello");
+        let error = host
+            .copy(
+                std::slice::from_ref(&source),
+                &out.to_string_lossy(),
+                false,
+                false,
+            )
+            .expect_err("collision without overwrite must be reported");
+        assert!(!error.is_empty());
+        assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"hello");
     }
 
     #[test]

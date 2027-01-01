@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 20;
+pub const SESSION_SCHEMA_VERSION: u32 = 21;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1882,6 +1882,14 @@ CREATE INDEX IF NOT EXISTS idx_file_transfer_items_job
     ON file_transfer_items(job_id, state, seq);
 "#,
     },
+    Migration {
+        version: 21,
+        sql: r#"
+ALTER TABLE file_transfer_items ADD COLUMN recovery_phase TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE file_transfer_items ADD COLUMN stage_identity TEXT;
+ALTER TABLE file_transfer_items ADD COLUMN published_snapshot TEXT;
+"#,
+    },
 ];
 
 /// SQLite connection wrapper for the shared local session database.
@@ -2210,6 +2218,8 @@ pub fn test_only_strip_version_four(path: impl AsRef<Path>) -> Result<(), Storag
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS task_continuation_events;\
+             DROP TABLE IF EXISTS file_transfer_items;\
+             DROP TABLE IF EXISTS file_transfer_jobs;\
              CREATE TABLE durable_waiting_conditions_v3 (\
                  id TEXT PRIMARY KEY NOT NULL,\
                  task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,\
@@ -2257,6 +2267,8 @@ pub fn test_only_strip_version_three(path: impl AsRef<Path>) -> Result<(), Stora
     let connection = Connection::open(path).map_err(map_sql_error)?;
     let tables = [
         "task_continuation_events",
+        "file_transfer_items",
+        "file_transfer_jobs",
         "durable_task_activity",
         "durable_wait_notifications",
         "durable_waiting_conditions",
