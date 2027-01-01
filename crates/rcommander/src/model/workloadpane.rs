@@ -48,6 +48,10 @@ impl Model {
                 panel.billing = false;
                 panel.library = false;
                 panel.workplace = false;
+                panel.activity = false;
+                panel.activity_process = None;
+                panel.shared_preview = false;
+                panel.shared_preview_id = None;
             }
         }
         if show {
@@ -358,6 +362,10 @@ impl Model {
                 panel.billing = false;
                 panel.library = false;
                 panel.workplace = false;
+                panel.activity = false;
+                panel.activity_process = None;
+                panel.shared_preview = false;
+                panel.shared_preview_id = None;
             }
         }
         if show {
@@ -436,6 +444,10 @@ impl Model {
                 panel.providers = false;
                 panel.library = false;
                 panel.workplace = false;
+                panel.activity = false;
+                panel.activity_process = None;
+                panel.shared_preview = false;
+                panel.shared_preview_id = None;
             }
         }
         if show {

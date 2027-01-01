@@ -1,5 +1,6 @@
 //! egui view layer (filled in by the widget modules below).
 
+pub mod activity_view;
 pub mod agent_panel;
 pub(crate) mod agent_proposal_view;
 mod ai_wizards;
@@ -27,6 +28,7 @@ pub mod model_library_view;
 pub mod orders_view;
 pub mod panel_bar;
 pub mod panel_view;
+pub mod preview_share_view;
 pub mod provider_view;
 pub mod remove_view;
 pub mod room_window;

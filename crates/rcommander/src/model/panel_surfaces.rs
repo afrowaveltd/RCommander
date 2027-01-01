@@ -18,16 +18,20 @@ pub enum PanelSurface {
     Billing,
     Library,
     Workplace,
+    Activity,
+    SharedPreview,
 }
 
 impl PanelSurface {
-    pub const ALL: [PanelSurface; 6] = [
+    pub const ALL: [PanelSurface; 8] = [
         PanelSurface::Chat,
         PanelSurface::Workload,
         PanelSurface::Providers,
         PanelSurface::Billing,
         PanelSurface::Library,
         PanelSurface::Workplace,
+        PanelSurface::Activity,
+        PanelSurface::SharedPreview,
     ];
 
     /// Heading and window title of the surface.
@@ -39,6 +43,8 @@ impl PanelSurface {
             PanelSurface::Billing => "billing.title",
             PanelSurface::Library => "library.title",
             PanelSurface::Workplace => "workplace.title",
+            PanelSurface::Activity => "activity.title",
+            PanelSurface::SharedPreview => "preview_share.title",
         }
     }
 
@@ -51,6 +57,8 @@ impl PanelSurface {
             PanelSurface::Billing => Some("billing.subtitle"),
             PanelSurface::Library => Some("library.subtitle"),
             PanelSurface::Workplace => Some("workplace.subtitle"),
+            PanelSurface::Activity => Some("activity.subtitle"),
+            PanelSurface::SharedPreview => Some("preview_share.subtitle"),
         }
     }
 }
@@ -64,6 +72,14 @@ fn set_surface_flags(panel: &mut Panel, surface: Option<Surface>) {
     panel.billing = surface == Some(Surface::Billing);
     panel.library = surface == Some(Surface::Library);
     panel.workplace = surface == Some(Surface::Workplace);
+    panel.activity = surface == Some(Surface::Activity);
+    panel.shared_preview = surface == Some(Surface::SharedPreview);
+    if surface != Some(Surface::Activity) {
+        panel.activity_process = None;
+    }
+    if surface != Some(Surface::SharedPreview) {
+        panel.shared_preview_id = None;
+    }
 }
 
 impl Model {
@@ -82,6 +98,10 @@ impl Model {
             Some(Surface::Library)
         } else if panel.workplace {
             Some(Surface::Workplace)
+        } else if panel.activity {
+            Some(Surface::Activity)
+        } else if panel.shared_preview {
+            Some(Surface::SharedPreview)
         } else {
             None
         }
@@ -99,6 +119,17 @@ impl Model {
             Some(Surface::Billing) => self.set_panel_billing(side, true),
             Some(Surface::Library) => self.set_panel_library(side, true),
             Some(Surface::Workplace) => self.set_panel_workplace(side, true),
+            Some(Surface::Activity) => self.set_panel_activity(side, true),
+            Some(Surface::SharedPreview) => {
+                let id = self
+                    .preview_share
+                    .shares
+                    .last()
+                    .map(|row| row.id.clone())
+                    .unwrap_or_else(|| "preview:empty".to_string());
+                self.set_panel_shared_preview(side, Some(id));
+                CommandOutcome::Ok
+            }
             None => match self.panel_surface(side) {
                 Some(Surface::Chat) => self.set_panel_chat(side, false),
                 Some(Surface::Workload) => self.set_panel_workload(side, false),
@@ -106,6 +137,13 @@ impl Model {
                 Some(Surface::Billing) => self.set_panel_billing(side, false),
                 Some(Surface::Library) => self.set_panel_library(side, false),
                 Some(Surface::Workplace) => self.set_panel_workplace(side, false),
+                Some(Surface::Activity) => self.set_panel_activity(side, false),
+                Some(Surface::SharedPreview) => {
+                    let id = self.panel(side).shared_preview_id.clone();
+                    self.set_panel_shared_preview(side, None);
+                    let _ = id;
+                    CommandOutcome::Ok
+                }
                 None => CommandOutcome::None,
             },
         }
@@ -123,9 +161,17 @@ impl Model {
         };
         let other = side.other();
         let displaced = self.panel_surface(other);
+        let activity_this = self.panel_mut(side).activity_process.clone();
+        let activity_other = self.panel_mut(other).activity_process.clone();
+        let preview_this = self.panel_mut(side).shared_preview_id.clone();
+        let preview_other = self.panel_mut(other).shared_preview_id.clone();
         set_surface_flags(self.panel_mut(side), None);
         set_surface_flags(self.panel_mut(other), Some(surface));
         set_surface_flags(self.panel_mut(side), displaced);
+        self.panel_mut(other).activity_process = activity_this;
+        self.panel_mut(side).activity_process = activity_other;
+        self.panel_mut(other).shared_preview_id = preview_this;
+        self.panel_mut(side).shared_preview_id = preview_other;
         if surface == Surface::Chat {
             self.detached_chat_origin = None;
         }
@@ -166,6 +212,18 @@ impl Model {
             Surface::Workplace => {
                 self.set_panel_workplace(side, false);
                 self.show_workplace_window = true;
+            }
+            Surface::Activity => {
+                let process = self.panel(side).activity_process.clone();
+                self.set_panel_activity(side, false);
+                self.activity_window_process = process;
+                self.show_activity_window = true;
+            }
+            Surface::SharedPreview => {
+                let id = self.panel(side).shared_preview_id.clone();
+                self.set_panel_shared_preview(side, None);
+                self.shared_preview_window_id = id;
+                self.show_shared_preview_window = true;
             }
         }
         let title = self.t(surface.title_key());
@@ -236,6 +294,24 @@ impl Model {
                 self.show_workplace_window = false;
                 let side = self.restore_target();
                 let _ = self.set_panel_workplace(side, true);
+                CommandOutcome::Ok
+            }
+            Surface::Activity => {
+                self.show_activity_window = false;
+                let side = self.restore_target();
+                let process = self.activity_window_process.take();
+                self.panel_mut(side).activity_process = process;
+                let _ = self.set_panel_activity(side, true);
+                CommandOutcome::Ok
+            }
+            Surface::SharedPreview => {
+                self.show_shared_preview_window = false;
+                let side = self.restore_target();
+                let id = self
+                    .shared_preview_window_id
+                    .take()
+                    .unwrap_or_else(|| "preview:empty".to_string());
+                self.set_panel_shared_preview(side, Some(id));
                 CommandOutcome::Ok
             }
         }
@@ -319,6 +395,8 @@ mod tests {
             PanelSurface::Billing,
             PanelSurface::Library,
             PanelSurface::Workplace,
+            PanelSurface::Activity,
+            PanelSurface::SharedPreview,
         ] {
             assert_eq!(
                 model.set_panel_surface(Side::Left, Some(surface)),
@@ -351,6 +429,8 @@ mod tests {
             (PanelSurface::Billing, 2),
             (PanelSurface::Library, 3),
             (PanelSurface::Workplace, 4),
+            (PanelSurface::Activity, 5),
+            (PanelSurface::SharedPreview, 6),
         ];
         for (surface, index) in cases {
             model.set_panel_surface(Side::Right, Some(surface));
@@ -365,7 +445,9 @@ mod tests {
                 1 => model.show_providers_window,
                 2 => model.show_billing_window,
                 3 => model.show_library_window,
-                _ => model.show_workplace_window,
+                4 => model.show_workplace_window,
+                5 => model.show_activity_window,
+                _ => model.show_shared_preview_window,
             };
             assert!(open, "{surface:?} window should open");
             assert_eq!(model.restore_panel_surface(surface), CommandOutcome::Ok);
@@ -374,7 +456,9 @@ mod tests {
                 1 => model.show_providers_window,
                 2 => model.show_billing_window,
                 3 => model.show_library_window,
-                _ => model.show_workplace_window,
+                4 => model.show_workplace_window,
+                5 => model.show_activity_window,
+                _ => model.show_shared_preview_window,
             };
             assert!(!open_after, "{surface:?} window should close on restore");
             assert_eq!(

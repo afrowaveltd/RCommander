@@ -300,6 +300,18 @@ pub struct MissingCapabilityResolution {
     pub steps: Vec<String>,
     #[serde(default)]
     pub discovery_steps: Vec<DiscoveryStepResult>,
+    /// Native catalogue candidates that matched the requested capability by exact id/tool name
+    /// and still require functional verification before they can be treated as usable bindings.
+    #[serde(default)]
+    pub candidate_native_ids: Vec<String>,
+    /// Native catalogue entries matched only by keywords/phrases. A keyword match alone never
+    /// establishes functional capability and is never reported as a verified binding.
+    #[serde(default)]
+    pub keyword_only_native_ids: Vec<String>,
+    /// Discovery sources that were not checked/unavailable so absence cannot be inferred from
+    /// them.
+    #[serde(default)]
+    pub unchecked_sources: Vec<String>,
     pub explanation_codes: Vec<String>,
     pub content_trust: String,
 }
@@ -547,26 +559,77 @@ impl CapabilityWorkshopService {
             }
         }
         // 2. Existing native RCommander toolkit catalogue (actual deterministic catalogue).
+        // Exact id/tool matches are candidates that still need functional verification; keyword
+        // matches alone never establish functional capability.
         let catalogue = crate::toolkits::ToolkitCatalogue::runtime_default();
-        let native_matches: Vec<String> = catalogue
-            .entries()
-            .iter()
-            .filter(|entry| {
-                entry.id() == capability_id
-                    || entry.record.tool == capability_id
-                    || entry.record.summary.contains(capability_id)
-            })
-            .map(|entry| entry.id())
-            .collect();
+        let needle = capability_id.trim().to_ascii_lowercase();
+        let normalized_needle = needle
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut native_exact: Vec<String> = Vec::new();
+        let mut native_keyword: Vec<String> = Vec::new();
+        if !needle.is_empty() {
+            for entry in catalogue.entries() {
+                let id = entry.id();
+                let exact = id.eq_ignore_ascii_case(&needle)
+                    || entry.record.tool.eq_ignore_ascii_case(&needle);
+                if exact {
+                    native_exact.push(id);
+                    continue;
+                }
+                if normalized_needle.is_empty() {
+                    continue;
+                }
+                let normalized_tool = entry
+                    .record
+                    .tool
+                    .to_ascii_lowercase()
+                    .replace(['_', '-', '.'], " ");
+                let summary = entry.record.summary.to_ascii_lowercase();
+                let keyword = entry
+                    .record
+                    .keywords
+                    .iter()
+                    .any(|word| word.eq_ignore_ascii_case(&normalized_needle))
+                    || entry
+                        .record
+                        .keywords
+                        .iter()
+                        .any(|word| word.eq_ignore_ascii_case(&needle))
+                    || summary.contains(&normalized_needle)
+                    || normalized_tool.contains(&normalized_needle);
+                if keyword {
+                    native_keyword.push(id);
+                }
+            }
+        }
+        native_keyword.sort();
+        native_keyword.dedup();
+        native_exact.sort();
+        native_exact.dedup();
         discovery_steps.push(DiscoveryStepResult {
             source: "existing_native_catalogue".into(),
-            outcome: if native_matches.is_empty() {
-                "checked_no_match".into()
+            outcome: if !native_exact.is_empty() {
+                "checked_exact_candidate".into()
+            } else if !native_keyword.is_empty() {
+                "checked_keyword_only".into()
             } else {
-                "checked_with_matches".into()
+                "checked_no_match".into()
             },
-            matches: native_matches,
-            detail: "searched the installed deterministic toolkit catalogue".into(),
+            matches: native_exact
+                .iter()
+                .chain(native_keyword.iter())
+                .cloned()
+                .collect(),
+            detail: format!(
+                "searched the installed deterministic toolkit catalogue: {} exact candidate(s), {} keyword-only match(es) requiring verification",
+                native_exact.len(),
+                native_keyword.len()
+            ),
         });
         // 3. Composable workshop workflows/registrations are part of the visible provider
         // inventory; report the subset honestly.
@@ -685,6 +748,37 @@ impl CapabilityWorkshopService {
                 workshop_recommended: false,
                 steps,
                 discovery_steps,
+                candidate_native_ids: Vec::new(),
+                keyword_only_native_ids: native_keyword,
+                unchecked_sources: incomplete_sources,
+                explanation_codes,
+                content_trust: "data_only".into(),
+            });
+        }
+        // An exact native catalogue match is a real candidate and changes the decision: it is not
+        // a verified usable binding yet, so it is reported as a candidate requiring verification
+        // instead of immediately recommending Workshop commissioning.
+        if !native_exact.is_empty() {
+            explanation_codes.push("native_catalogue_match_requires_verification".into());
+            if !native_keyword.is_empty() {
+                explanation_codes.push("keyword_matches_require_verification".into());
+            }
+            if !incomplete_sources.is_empty() {
+                explanation_codes.push("unchecked_sources_remain".into());
+            }
+            return Ok(MissingCapabilityResolution {
+                capability_id: capability_id.into(),
+                status: "native_candidate_requires_verification".into(),
+                existing_provider_ids,
+                unavailable_provider_ids,
+                native_alternatives: native_exact.to_vec(),
+                acquisition_proposal: None,
+                workshop_recommended: false,
+                steps,
+                discovery_steps,
+                candidate_native_ids: native_exact,
+                keyword_only_native_ids: native_keyword,
+                unchecked_sources: incomplete_sources,
                 explanation_codes,
                 content_trust: "data_only".into(),
             });
@@ -731,11 +825,17 @@ impl CapabilityWorkshopService {
                 workshop_recommended: false,
                 steps,
                 discovery_steps,
+                candidate_native_ids: Vec::new(),
+                keyword_only_native_ids: native_keyword,
+                unchecked_sources: incomplete_sources,
                 explanation_codes,
                 content_trust: "data_only".into(),
             });
         }
         explanation_codes.push("not_found_in_checked_sources".into());
+        if !native_keyword.is_empty() {
+            explanation_codes.push("keyword_matches_require_verification".into());
+        }
         if !incomplete_sources.is_empty() {
             explanation_codes.push("unchecked_sources_remain".into());
         }
@@ -754,6 +854,9 @@ impl CapabilityWorkshopService {
             workshop_recommended: true,
             steps,
             discovery_steps,
+            candidate_native_ids: Vec::new(),
+            keyword_only_native_ids: native_keyword,
+            unchecked_sources: incomplete_sources,
             explanation_codes,
             content_trust: "data_only".into(),
         })
@@ -1164,7 +1267,7 @@ impl CapabilityWorkshopService {
         let functional_schema_valid = manifest
             .get("input_schema")
             .is_some_and(|schema| schema.get("type").and_then(Value::as_str) == Some("object"));
-        let (functional_code, acceptance_cases_checked) = if !functional_schema_valid {
+        let (mut functional_code, acceptance_cases_checked) = if !functional_schema_valid {
             ("failed".to_string(), 0usize)
         } else if manifest_transform != record.transform {
             ("transform_mismatch".to_string(), 0usize)
@@ -1222,6 +1325,10 @@ impl CapabilityWorkshopService {
                 }
             }
         };
+        let acceptance_assessment = assess_acceptance_criteria(&record, manifest_transform);
+        if functional_code == "passed" && acceptance_assessment.unsatisfied > 0 {
+            functional_code = "requirement_not_satisfied".into();
+        }
         let functional_ok = functional_code == "passed";
         checks.push(VerificationCheck {
             name: "functional_acceptance".into(),
@@ -1277,17 +1384,7 @@ impl CapabilityWorkshopService {
             },
         });
         let passed = checks.iter().all(|check| check.passed);
-        let machine_expectation = expected_transform_from_expectations(&record).ok().flatten();
-        let manual_review_criteria: Vec<String> = record
-            .acceptance_criteria
-            .iter()
-            .filter(|criterion| {
-                let lower = criterion.to_ascii_lowercase();
-                machine_expectation.is_none()
-                    || !criterion_mentions_transform(&lower, machine_expectation.unwrap())
-            })
-            .cloned()
-            .collect();
+        let manual_review_criteria = acceptance_assessment.manual_review_criteria;
         let manual_review_required = !manual_review_criteria.is_empty();
         record.verification = Some(WorkshopVerification {
             artifact_digest: artifact_digest.clone(),
@@ -1364,6 +1461,7 @@ impl CapabilityWorkshopService {
         auth: &RoutingAuthorization,
         id: &str,
         public_authorized: bool,
+        reviewed_scope_digest: Option<&str>,
         now: i64,
     ) -> Result<CapabilityRegistrationRecord, WorkshopError> {
         if !auth.is_owner {
@@ -1394,12 +1492,26 @@ impl CapabilityWorkshopService {
                 "Workshop consent is missing or does not match the reviewed scope.",
             ));
         }
-        if record.distribution_scope == DistributionScope::Public && !public_authorized {
+        if let Some(expected) = reviewed_scope_digest
+            && expected != current_scope_digest
+        {
             return Err(WorkshopError::new(
-                "public_distribution_requires_explicit_authorization",
-                "Public distribution requires explicit authorization.",
+                "workshop_consent_scope_mismatch",
+                "Approval does not match the reviewed workshop proposal; review it again.",
             ));
         }
+        if record.distribution_scope == DistributionScope::Public
+            && (!public_authorized || reviewed_scope_digest != Some(current_scope_digest.as_str()))
+        {
+            return Err(WorkshopError::new(
+                "public_distribution_requires_explicit_authorization",
+                "Public distribution requires explicit owner authorization bound to the exact reviewed proposal.",
+            ));
+        }
+        // Public authorization only has meaning for a public distribution scope; never record a
+        // stale public grant on a personal/project/household registration.
+        let public_authorized =
+            public_authorized && record.distribution_scope == DistributionScope::Public;
         let artifact = record.artifact.clone().ok_or_else(|| {
             WorkshopError::new("workshop_artifact_missing", "No artifact exists.")
         })?;
@@ -1972,59 +2084,8 @@ fn execute_declarative_transform(
     Ok(json!({"text": result, "transform": transform}))
 }
 
-fn expected_transform_from_expectations(
-    record: &CapabilityWorkshopRecord,
-) -> Result<Option<&'static str>, ()> {
-    let text = format!(
-        "{} {}",
-        record.capability_id,
-        record.acceptance_criteria.join(" ")
-    )
-    .to_ascii_lowercase();
-    let mut expected: Option<&'static str> = None;
-    for (transform, phrases) in [
-        (
-            "word_count",
-            &[
-                "word_count",
-                "word count",
-                "count words",
-                "counts words",
-                "word counting",
-            ][..],
-        ),
-        (
-            "reverse_words",
-            &[
-                "reverse_words",
-                "reverse words",
-                "reverses words",
-                "reversed words",
-                "reverse the words",
-            ][..],
-        ),
-        (
-            "uppercase",
-            &[
-                "uppercase",
-                "upper-case",
-                "upper case",
-                "convert to uppercase",
-            ][..],
-        ),
-    ] {
-        if phrases.iter().any(|phrase| text.contains(phrase)) {
-            if expected.is_some() && expected != Some(transform) {
-                return Err(());
-            }
-            expected = Some(transform);
-        }
-    }
-    Ok(expected)
-}
-
-fn criterion_mentions_transform(criterion_lower: &str, transform: &str) -> bool {
-    let phrases: &[&str] = match transform {
+fn transform_phrases(transform: &str) -> &'static [&'static str] {
+    match transform {
         "word_count" => &[
             "word_count",
             "word count",
@@ -2039,12 +2100,214 @@ fn criterion_mentions_transform(criterion_lower: &str, transform: &str) -> bool 
             "reversed words",
             "reverse the words",
         ],
-        "uppercase" => &["uppercase", "upper-case", "upper case"],
+        "uppercase" => &[
+            "uppercase",
+            "upper-case",
+            "upper case",
+            "convert to uppercase",
+        ],
         _ => &[],
-    };
-    phrases
+    }
+}
+
+fn expected_transform_from_expectations(
+    record: &CapabilityWorkshopRecord,
+) -> Result<Option<&'static str>, ()> {
+    let text = format!(
+        "{} {}",
+        record.capability_id,
+        record.acceptance_criteria.join(" ")
+    )
+    .to_ascii_lowercase();
+    let mut expected: Option<&'static str> = None;
+    for transform in ["word_count", "reverse_words", "uppercase"] {
+        let phrases = transform_phrases(transform);
+        if phrases.iter().any(|phrase| text.contains(phrase)) {
+            if expected.is_some() && expected != Some(transform) {
+                return Err(());
+            }
+            expected = Some(transform);
+        }
+    }
+    Ok(expected)
+}
+
+fn criterion_mentions_transform(criterion_lower: &str, transform: &str) -> bool {
+    transform_phrases(transform)
         .iter()
         .any(|phrase| criterion_lower.contains(phrase))
+}
+
+/// Split one acceptance criterion sentence into its atomic requirements so a recognized
+/// transformation keyword can never silently classify an extra requirement in the same sentence
+/// as verified.
+fn criterion_clauses(criterion: &str) -> Vec<String> {
+    let lowered = criterion.to_ascii_lowercase();
+    let mut normalized = lowered.replace(" and ", "|");
+    for marker in [" while ", " but ", " plus ", " also ", " & "] {
+        normalized = normalized.replace(marker, "|");
+    }
+    normalized = normalized
+        .replace(&[',', ';', '.'][..], "|")
+        .replace("preserving ", "|preserving ")
+        .replace("preserve ", "|preserve ");
+    normalized
+        .split('|')
+        .map(str::trim)
+        .filter(|clause| !clause.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClauseAssessment {
+    Satisfied,
+    ManualReview,
+    Unsatisfied,
+}
+
+fn assess_criterion_clause(clause: &str, transform: &str) -> ClauseAssessment {
+    let lower = clause.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return ClauseAssessment::Satisfied;
+    }
+    let negative = ["do not ", "don't ", "must not ", "without ", "never "]
+        .iter()
+        .any(|prefix| lower.contains(prefix));
+    let preserve = [
+        "preserve",
+        "keep",
+        "retain",
+        "unchanged",
+        "without changing",
+        "intact",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    let whitespace = [
+        "whitespace",
+        "white space",
+        "spacing",
+        "indentation",
+        "line break",
+        "newline",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+        || lower.contains(" spaces")
+        || lower.starts_with("spaces");
+    let punctuation = ["punctuation", "symbols", "delimiters"]
+        .iter()
+        .any(|word| lower.contains(word));
+    let letter_case = ["letter case", "capitalization", "capitalisation", "case"]
+        .iter()
+        .any(|word| lower.contains(word))
+        && !lower.contains("uppercase")
+        && !lower.contains("lowercase");
+    if preserve && whitespace {
+        return match transform {
+            "uppercase" => ClauseAssessment::Satisfied,
+            "reverse_words" | "word_count" => ClauseAssessment::Unsatisfied,
+            _ => ClauseAssessment::ManualReview,
+        };
+    }
+    if preserve && punctuation {
+        return match transform {
+            "reverse_words" | "uppercase" => ClauseAssessment::Satisfied,
+            "word_count" => ClauseAssessment::Unsatisfied,
+            _ => ClauseAssessment::ManualReview,
+        };
+    }
+    if preserve && letter_case {
+        return match transform {
+            "reverse_words" => ClauseAssessment::Satisfied,
+            "uppercase" | "word_count" => ClauseAssessment::Unsatisfied,
+            _ => ClauseAssessment::ManualReview,
+        };
+    }
+    let mentions = criterion_mentions_transform(&lower, transform);
+    if mentions {
+        if negative {
+            return ClauseAssessment::Unsatisfied;
+        }
+        // Remove the recognized transformation phrase and ensure no extra measurable requirement
+        // remains silently attached to it.
+        let mut residual = lower.clone();
+        for phrase in transform_phrases(transform) {
+            residual = residual.replace(phrase, " ");
+        }
+        let residual_words: Vec<&str> = residual
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .filter(|word| {
+                !matches!(
+                    *word,
+                    "in" | "the"
+                        | "a"
+                        | "an"
+                        | "of"
+                        | "to"
+                        | "input"
+                        | "text"
+                        | "all"
+                        | "this"
+                        | "that"
+                        | "given"
+                        | "provided"
+                        | "sentence"
+                        | "string"
+                        | "content"
+                        | "output"
+                        | "result"
+                        | "words"
+                        | "word"
+                        | "please"
+                )
+            })
+            .collect();
+        if residual_words.is_empty() {
+            ClauseAssessment::Satisfied
+        } else {
+            ClauseAssessment::ManualReview
+        }
+    } else {
+        ClauseAssessment::ManualReview
+    }
+}
+
+struct AcceptanceAssessment {
+    unsatisfied: usize,
+    manual_review_criteria: Vec<String>,
+}
+
+fn assess_acceptance_criteria(
+    record: &CapabilityWorkshopRecord,
+    transform: &str,
+) -> AcceptanceAssessment {
+    let machine_expectation = expected_transform_from_expectations(record).ok().flatten();
+    let mut unsatisfied = 0usize;
+    let mut manual_review_criteria = Vec::new();
+    for criterion in &record.acceptance_criteria {
+        let mut criterion_unsatisfied = false;
+        let mut criterion_manual = machine_expectation.is_none();
+        for clause in criterion_clauses(criterion) {
+            match assess_criterion_clause(&clause, transform) {
+                ClauseAssessment::Satisfied => {}
+                ClauseAssessment::ManualReview => criterion_manual = true,
+                ClauseAssessment::Unsatisfied => criterion_unsatisfied = true,
+            }
+        }
+        if criterion_unsatisfied {
+            unsatisfied += 1;
+            manual_review_criteria.push(criterion.clone());
+        } else if criterion_manual {
+            manual_review_criteria.push(criterion.clone());
+        }
+    }
+    AcceptanceAssessment {
+        unsatisfied,
+        manual_review_criteria,
+    }
 }
 
 /// Independent expected-output cases for the built-in declarative transforms. These are not
@@ -2231,6 +2494,10 @@ pub struct CapabilityTaskRequest {
     pub workshop: Option<WorkshopCreateRequest>,
     #[serde(default)]
     pub consent: Option<WorkshopConsent>,
+    /// Digest of the exact reviewed workshop proposal the owner is authorizing (consent and
+    /// public distribution approval are bound to this scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_digest: Option<String>,
     #[serde(default)]
     pub public_authorized: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2609,6 +2876,7 @@ impl CapabilityTaskService {
                     auth,
                     request.workshop_id.as_deref().unwrap_or_default(),
                     request.public_authorized,
+                    request.scope_digest.as_deref(),
                     now,
                 )?);
                 result.workshop =

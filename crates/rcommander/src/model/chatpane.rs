@@ -74,6 +74,10 @@ impl Model {
             panel.billing = false;
             panel.library = false;
             panel.workplace = false;
+            panel.activity = false;
+            panel.activity_process = None;
+            panel.shared_preview = false;
+            panel.shared_preview_id = None;
             // The conversation is what the user wants to look at, so the pane takes the focus.
             self.focus = side;
             let text = self.t("agent.pane.opened");

@@ -3,7 +3,7 @@
 use crate::model::Model;
 use crate::theme::Palette;
 use egui::{RichText, ScrollArea};
-use rc_runtime::capability_workshop::CapabilityTaskOperation;
+use rc_runtime::capability_workshop::{CapabilityTaskOperation, workshop_scope_digest};
 
 enum Action {
     SetCapability(String),
@@ -389,6 +389,27 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                             ))
                             .strong(),
                         );
+                        if !resolution.candidate_native_ids.is_empty() {
+                            ui.label(model.tf(
+                                "capability.native_candidates",
+                                &[("matches", &resolution.candidate_native_ids.join(", "))],
+                            ));
+                        }
+                        if !resolution.keyword_only_native_ids.is_empty() {
+                            ui.label(
+                                RichText::new(model.tf(
+                                    "capability.keyword_matches_unverified",
+                                    &[("matches", &resolution.keyword_only_native_ids.join(", "))],
+                                ))
+                                .color(palette.warning),
+                            );
+                        }
+                        if !resolution.unchecked_sources.is_empty() {
+                            ui.label(model.tf(
+                                "capability.unchecked_sources",
+                                &[("sources", &resolution.unchecked_sources.join(", "))],
+                            ));
+                        }
                         if !resolution.existing_provider_ids.is_empty() {
                             ui.label(model.tf(
                                 "capability.reason.alternatives",
@@ -448,7 +469,49 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                         }
                     }
                     ui.separator();
+                    ui.label(RichText::new(model.t("capability.reviewed_scope_title")).strong());
+                    if let Some(workshop) = &state.workshop {
+                        ui.label(format!(
+                            "{} — {} — {} — {}",
+                            workshop.id,
+                            workshop.capability_id,
+                            workshop.transform,
+                            model.tf(
+                                "capability.reviewed_scope_digest",
+                                &[(
+                                    "digest",
+                                    &workshop_scope_digest(workshop)
+                                        .chars()
+                                        .take(16)
+                                        .collect::<String>()
+                                )]
+                            )
+                        ));
+                        ui.label(model.tf(
+                            "capability.reviewed_scope_stored",
+                            &[
+                                (
+                                    "distribution",
+                                    &distribution_label(model, workshop.distribution_scope.code()),
+                                ),
+                                ("ownership", &workshop.ownership),
+                                ("environment", &workshop.environment),
+                            ],
+                        ));
+                        ui.label(model.tf(
+                            "capability.reviewed_scope_criteria",
+                            &[("criteria", &workshop.acceptance_criteria.join(" | "))],
+                        ));
+                        ui.label(model.tf(
+                            "capability.reviewed_scope_state",
+                            &[("state", &workshop_state_label(model, &workshop.state))],
+                        ));
+                    } else {
+                        ui.label(model.t("capability.reviewed_scope_none"));
+                    }
+                    ui.separator();
                     ui.label(RichText::new(model.t("capability.workshop")).strong());
+                    ui.label(model.t("capability.draft_fields_note"));
                     ui.label(model.t("capability.no_tool_auto"));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(model.t("capability.transform"));
@@ -508,12 +571,18 @@ pub fn window(ctx: &egui::Context, model: &mut Model, palette: &Palette) {
                         {
                             actions.push(Action::ToggleConsent);
                         }
-                        let mut public_auth = state.public_authorized;
-                        if ui
-                            .checkbox(&mut public_auth, model.t("capability.public_authorized"))
-                            .changed()
-                        {
-                            actions.push(Action::TogglePublicAuthorized);
+                        let reviewed_public = state.workshop.as_ref().is_some_and(|workshop| {
+                            workshop.id == state.workshop_id
+                                && workshop.distribution_scope.code() == "public"
+                        });
+                        if reviewed_public {
+                            let mut public_auth = state.public_authorized;
+                            if ui
+                                .checkbox(&mut public_auth, model.t("capability.public_authorized"))
+                                .changed()
+                            {
+                                actions.push(Action::TogglePublicAuthorized);
+                            }
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -687,17 +756,33 @@ fn dispatch_action(model: &mut Model, action: Action) {
             model.capability.allow_fallback = !model.capability.allow_fallback;
             model.capability_clear_stale_results();
         }
-        Action::SetTransform(value) => model.capability.transform = value,
-        Action::SetEnvironment(value) => model.capability.environment = value,
-        Action::SetOwnership(value) => model.capability.ownership = value,
-        Action::SetDistribution(value) => model.capability.distribution = value,
-        Action::SetAcceptance(value) => model.capability.acceptance_criteria = value,
+        Action::SetTransform(value) => {
+            model.capability.transform = value;
+            model.capability_scope_changed();
+        }
+        Action::SetEnvironment(value) => {
+            model.capability.environment = value;
+            model.capability_scope_changed();
+        }
+        Action::SetOwnership(value) => {
+            model.capability.ownership = value;
+            model.capability_scope_changed();
+        }
+        Action::SetDistribution(value) => {
+            model.capability.distribution = value;
+            model.capability_scope_changed();
+        }
+        Action::SetAcceptance(value) => {
+            model.capability.acceptance_criteria = value;
+            model.capability_scope_changed();
+        }
         Action::SetWorkshopId(value) => {
             let changed = model.capability.workshop_id != value;
             model.capability.workshop_id = value;
             if changed {
                 model.capability.workshop = None;
                 model.capability.consent_accepted = false;
+                model.capability.public_authorized = false;
             }
         }
         Action::ToggleConsent => {

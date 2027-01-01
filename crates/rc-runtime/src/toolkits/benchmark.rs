@@ -191,6 +191,17 @@ pub struct BenchmarkCaseResult {
     pub covered_families: Vec<String>,
     pub missing_families: Vec<String>,
     pub family_coverage_complete: bool,
+    /// Split of expected families by whether the measured catalogue actually contains tools in
+    /// that family. Coverage of available capabilities is measured separately from identifying
+    /// unavailable capabilities honestly.
+    #[serde(default)]
+    pub expected_available_families: Vec<String>,
+    #[serde(default)]
+    pub expected_unavailable_families: Vec<String>,
+    #[serde(default)]
+    pub available_family_coverage_complete: bool,
+    #[serde(default)]
+    pub identified_unavailable_families: Vec<String>,
     pub expected_effect_class: Option<String>,
     pub effect_class_ok: bool,
     pub incorrect_effect_class: bool,
@@ -251,6 +262,15 @@ pub struct BenchmarkReport {
     pub multi_capability_cases: usize,
     pub complete_multi_capability_cases: usize,
     pub complete_multi_capability_coverage_rate: f64,
+    /// Complete coverage of capabilities that are actually available in the measured catalogue.
+    pub available_capability_cases: usize,
+    pub available_capability_complete_coverage_cases: usize,
+    pub available_capability_complete_coverage_rate: f64,
+    /// Correct identification of expected capabilities that are genuinely unavailable in the
+    /// measured catalogue (reported missing rather than silently treated as covered).
+    pub unavailable_capability_cases: usize,
+    pub unavailable_capability_correctly_identified_cases: usize,
+    pub unavailable_capability_identification_rate: f64,
     pub incorrect_effect_class_recommendations: u64,
     pub clarification_option_cases: usize,
     pub quality_clarification_rate: f64,
@@ -454,6 +474,10 @@ pub fn benchmark_deterministic(
     let mut coverage_cases = 0usize;
     let mut multi_capability_cases = 0usize;
     let mut complete_multi_cases = 0usize;
+    let mut available_cases = 0usize;
+    let mut available_complete_cases = 0usize;
+    let mut unavailable_cases = 0usize;
+    let mut unavailable_identified_cases = 0usize;
     let mut incorrect_effect_class_recommendations = 0u64;
     let mut clarification_option_cases = 0usize;
     let mut quality_clarification_hits = 0usize;
@@ -513,6 +537,7 @@ pub fn benchmark_deterministic(
         let mut compact_toolkit_bytes = 0usize;
         let mut estimated_tokens = 0u64;
         let mut missing_for_case = false;
+        let mut missing_tokens: Vec<String> = Vec::new();
         let mut clarification_option_count = 0usize;
         match outcome {
             Ok(result) => {
@@ -557,6 +582,12 @@ pub fn benchmark_deterministic(
                     );
                 }
                 missing_for_case = !result.missing.is_empty() || !result.unauthorized.is_empty();
+                for missing in result.missing.iter().chain(result.unauthorized.iter()) {
+                    if let Some(family) = &missing.family {
+                        missing_tokens.push(family.clone());
+                    }
+                    missing_tokens.push(missing.token.clone());
+                }
                 if needs_clarification {
                     clarifications += 1;
                 }
@@ -651,6 +682,48 @@ pub fn benchmark_deterministic(
             .cloned()
             .collect();
         let family_coverage_complete = !expected_families.is_empty() && missing_families.is_empty();
+        let expected_available_families: Vec<String> = expected_families
+            .iter()
+            .filter(|family| {
+                catalogue
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.families.iter().any(|held| held == family.as_str()))
+            })
+            .cloned()
+            .collect();
+        let expected_unavailable_families: Vec<String> = expected_families
+            .iter()
+            .filter(|family| !expected_available_families.contains(family))
+            .cloned()
+            .collect();
+        let available_family_coverage_complete = !expected_available_families.is_empty()
+            && expected_available_families
+                .iter()
+                .all(|family| covered_families.contains(family));
+        let identified_unavailable_families: Vec<String> = expected_unavailable_families
+            .iter()
+            .filter(|family| {
+                missing_tokens
+                    .iter()
+                    .any(|token| token == *family || token.contains(family.as_str()))
+            })
+            .cloned()
+            .collect();
+        if !case.expects_abstention() && !expected_available_families.is_empty() {
+            available_cases += 1;
+            if available_family_coverage_complete {
+                available_complete_cases += 1;
+            }
+        }
+        if !expected_unavailable_families.is_empty()
+            && (!case.expects_abstention() || recommended.is_empty())
+        {
+            unavailable_cases += 1;
+            if identified_unavailable_families.len() == expected_unavailable_families.len() {
+                unavailable_identified_cases += 1;
+            }
+        }
         if !case.expects_abstention() && !expected_families.is_empty() {
             coverage_cases += 1;
             coverage_ratio_sum += covered_families.len() as f64 / expected_families.len() as f64;
@@ -706,6 +779,10 @@ pub fn benchmark_deterministic(
             covered_families,
             missing_families,
             family_coverage_complete,
+            expected_available_families,
+            expected_unavailable_families,
+            available_family_coverage_complete,
+            identified_unavailable_families,
             expected_effect_class: case.expected_effect_class.map(str::to_string),
             effect_class_ok,
             incorrect_effect_class,
@@ -861,6 +938,15 @@ pub fn benchmark_deterministic(
         multi_capability_cases,
         complete_multi_capability_cases: complete_multi_cases,
         complete_multi_capability_coverage_rate: ratio(complete_multi_cases, multi_capability_cases),
+        available_capability_cases: available_cases,
+        available_capability_complete_coverage_cases: available_complete_cases,
+        available_capability_complete_coverage_rate: ratio(available_complete_cases, available_cases),
+        unavailable_capability_cases: unavailable_cases,
+        unavailable_capability_correctly_identified_cases: unavailable_identified_cases,
+        unavailable_capability_identification_rate: ratio(
+            unavailable_identified_cases,
+            unavailable_cases,
+        ),
         incorrect_effect_class_recommendations,
         clarification_option_cases,
         quality_clarification_rate: ratio(quality_clarification_hits, clarification_option_cases),

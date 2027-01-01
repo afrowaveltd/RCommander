@@ -360,6 +360,13 @@ pub fn run(args: &[String]) -> Option<i32> {
             scope_digest,
         });
     }
+    if operation == CapabilityTaskOperation::WorkshopApprove {
+        let workshop_id = request.workshop_id.clone().unwrap_or_default();
+        request.scope_digest = service
+            .workshop_scope_digest(&auth, &workshop_id)
+            .ok()
+            .flatten();
+    }
     match service.execute(&auth, &request, now()) {
         Ok(result) => {
             if options.json {

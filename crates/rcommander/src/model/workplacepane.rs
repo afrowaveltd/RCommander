@@ -34,6 +34,10 @@ impl Model {
                 panel.providers = false;
                 panel.billing = false;
                 panel.library = false;
+                panel.activity = false;
+                panel.activity_process = None;
+                panel.shared_preview = false;
+                panel.shared_preview_id = None;
             }
         }
         if show {
