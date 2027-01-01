@@ -17176,6 +17176,18 @@ Hardware disconnect/USB/network/HDD benchmarks, new CLI/MCP queue commands and t
 parity audit, CORE.UX.1 review items, WOPS.1–5, remote preview transport and local AI memory
 diagnostics remain separate; CORE.UX is not complete.
 
+#### 2027-01-01 — CORE.UX.2 follow-up: protect the last good copy (implemented)
+
+Follow-up to CORE.UX.2 per [Docs/COREUX2-Followup-2027-01-01.md](Docs/COREUX2-Followup-2027-01-01.md):
+schema v21 publication journal and persisted backup ownership; reconcile persisted intent against
+actual files before deleting temporary files; restore proven previous destination and preserve
+uncertain data with reported paths and rollback errors; bounded verified source cleanup with
+actual partial results; publication-time collision decisions including fallback and competing
+workers; off-thread F5/F6 planning/persistence; priority honestly documented as display/list only
+(no constrained dispatcher); MCP host copy reports real outcomes with unsupported controls
+recorded; legacy v20 conservative reconciliation. AI remains optional. No release or external
+publication. Remaining CORE.UX slices and WOPS.1–5 stay separate; CORE.UX is not complete.
+
 ## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
 
 [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,

@@ -1,3 +1,47 @@
+## 2027-01-01 — CORE.UX.2 follow-up: protect the last good copy
+
+Implemented on short-lived branch `feat/core-ux-2-followup` from `main` `f203663d` in commit
+`578d750b` (docs follow in the next commit). Report, reproduced findings, guarantees, tests and
+limits: [Docs/COREUX2-Followup-2027-01-01.md](Docs/COREUX2-Followup-2027-01-01.md). Summary:
+
+- **Publication recovery**: schema v21 adds a publication journal (`recovery_phase`,
+  `stage_identity`, `published_snapshot`); persisted backup path for publish and managed
+  same-volume rename; approved-target snapshot rechecks; backup proof by filesystem identity,
+  kind, length and modification time; proven backup restored before any temporary cleanup;
+  rollback failures and conflicts reported with preserved paths; stage files removed only with
+  matching recorded identity; pre-existing unrelated temporary files preserved; legacy v20
+  `Published` intent never deletes a source because bytes match, and unpersisted v20 same-volume
+  backup candidates are reported without guessing; opposite boundary (after publication before
+  success record) verifies append/replace without replay or duplicate; v20 persisted shapes tested.
+- **Bounded cleanup**: runtime and shared walkers remove only planned successful entries whose
+  source snapshot is unchanged and whose published counterpart verifies and whose destination
+  identity is still valid; unknown/new/changed/unreadable entries preserved; directories removed
+  only when empty; absent source reconciled against destination manifest, distinct from access/I/O
+  errors; actual removed/retained counts reported; stop during cleanup resumes after restart.
+- **Publication-time collision**: expected target rechecked after initial check, after staging and
+  immediately before rename; competitor preserved; hard-link-unavailable fallback uses exclusive
+  create and is explicitly tested; same-volume rename and competing workers covered.
+- **User-facing**: F5/F6 dialog planning/persistence runs on a worker thread with responsive UI and
+  independent work test; priority documented as display/list ordering only (no capacity
+  dispatcher, no second scheduler; test records gap); MCP `copy`/`move` through `HostBridge::copy`
+  now returns real counts/errors from the durable queue, with unsupported controls recorded;
+  standalone CLI has no copy/move command (gap recorded). Six new failure-code labels localized in
+  EN/CS/AR in both locale trees; no new GUI controls added; RTL layout unchanged and not manually
+  screenshot-verified.
+- **Verification**: `cargo fmt --all --check` exit 0; strict clippy workspace all-targets exit 0;
+  workspace tests exit 0 (101 suites, 5 034 passed, 0 failed, 46 ignored); all-targets exit 0
+  (87 suites, 5 011 passed, 0 failed, 46 ignored); Windows GNU cross-check exit 0 (1m51s); release
+  build exit 0 (7m16s); locale trees byte-identical; focused `file_transfers::tests` 33 passed,
+  1 ignored benchmark (not rerun), `core_ux_acceptance` 2/2, `native_workflow` 4/4,
+  `no_ai_file_manager` 9/9, `durable_waiting` 7/7, `i18n_keys` 7/7, `agent_host::tests` 8/8,
+  `model::tests` 133/133. Crash boundaries are deterministic fault injection/simulated worker
+  interruption, not real power loss/OS kill; hardware USB/network/HDD remains unverified.
+- **Boundaries**: priority display-only; MCP limited subset; standalone CLI copy/move unsupported;
+  fallback stream crash can leave reserved partial destination reported as conflict; legacy v20
+  ambiguity preserved for review; no new release, paid inference, model download or external
+  publication. CORE.UX.1 review items, WOPS.1–5, remote preview transport, global parity audit and
+  AI memory diagnostics remain separate; CORE.UX is not complete.
+
 ## 2027-01-01 — CORE.UX.2 hosted CI, merge and main verification
 
 [PR #111](https://github.com/afrowaveltd/RCommander/pull/111) final head `7c215e3f` passed hosted

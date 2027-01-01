@@ -10,9 +10,25 @@ z cílového panelu — můžete napsat jinou cestu. Volby dialogu:
 - **režim přepisu** — nahradit, přeskočit, automaticky přejmenovat nový soubor,
   nebo u každého existujícího souboru skončit chybou,
 - **na pozadí** — přesun do fronty na pozadí, takže panely zůstanou použitelné.
+  Plánování a zápis do databáze nyní běží mimo vlákno rozhraní, takže okno zůstává
+  odezivé.
+- **priorita** (0–9) a **limit rychlosti** (MiB/s, prázdné = bez limitu). Priorita se
+  ukládá, zobrazuje a řadí v seznamu, ale v této verzi není omezená kapacita
+  pracovníků, takže zatím nemění pořadí běžící práce (zdokumentovaný dluh; žádný
+  druhý plánovač).
 
 Přesun v rámci jednoho souborového systému je přejmenování a je okamžitý; mezi
 systémy se data zkopírují a zdroj se poté odstraní.
+
+Publikace uchovává předchozí cíl v záloze vlastněné úlohou. Pokud nahrazení selže
+nebo restart najde přerušenou publikaci, RCommander nejdřív sladí uložený záměr
+se skutečnými soubory (identita, velikost, čas) a teprve potom odstraňuje dočasné
+soubory; předchozí cíl bezpečně obnoví, jinak kopie zachová a oznámí, kde zůstaly.
+Data souběžného zapisovatele se nepřepíšou. Append se po pádu nikdy neopakuje
+naslepo a zdroj se nesmaže jen proto, že cílové bajty náhodou souhlasí. Úklid
+odstraňuje pouze položky prokazatelně ověřené s platným publikovaným protějškem
+a adresáře jen když jsou prázdné; nejisté nebo nově přidané položky zůstanou
+a jsou nahlášeny. Starší kandidáti zálohy z v20 se pouze nahlásí k posouzení.
 
 ## Mazání
 
@@ -35,7 +51,19 @@ také unixová práva. `Ctrl+Z` upraví komentář souboru, který se ukládá d
 ## Přerušení
 
 Každá dlouhá operace zobrazuje průběh a lze ji přerušit; částečný výsledek
-zůstane na disku a stavový řádek hlásí, co bylo dokončeno.
+zůstane na disku a stavový řádek hlásí, co bylo dokončeno. Přerušená publikace
+a okno po publikaci před uložením úspěchu se vyřeší z uložených důkazů; nejednoznačná
+starší data zůstanou k ručnímu posouzení.
+
+Na systémech bez funkčních pevných odkazů použije publikace vytvoření/rename
+záložní cestu s výhradním vytvořením cíle a proudovým zápisem z přípravku. Pád
+během tohoto zápisu může zanechat částečný vyhrazený cíl; obnova ohlásí konflikt
+a zdroj/přípravek zachová bez přepsání cizího souboru.
+
+Priorita (0–9) je zatím jen řazení v seznamu, dokud nepřibude plánovač s omezenou
+kapacitou. Samostatné CLI nemá příkaz pro kopírování/přesun; MCP copy/move umí jen
+přepis (bez ověření, priority, limitu rychlosti, zastavení při chybě, pauzy a
+hromadných akcí).
 
 ## Přenosy na pozadí
 
