@@ -1225,6 +1225,21 @@ impl RCommanderApp {
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
+                    if self.model.panel_shows_activity(*side) {
+                        crate::ui::activity_view::embedded(ui, &mut self.model, &palette, *side);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_shared_preview(*side) {
+                        crate::ui::preview_share_view::embedded(
+                            ui,
+                            &mut self.model,
+                            &palette,
+                            *side,
+                        );
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
                     let response = panel_view::show(
                         ui,
                         &mut self.model,
@@ -1833,6 +1848,14 @@ impl eframe::App for RCommanderApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+        // CORE.UX.1 agent activity: bounded poll of the durable process list and events; live
+        // workers and waiting prompts request a calm redraw without blocking the UI thread.
+        if self.model.poll_activity() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if self.model.poll_preview_share() || self.model.durable_task_store.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         // The agent scheduler runs provider steps on its own thread; polling never blocks
         // the render thread and keeps progress/telemetry visible.
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
@@ -1933,6 +1956,12 @@ impl eframe::App for RCommanderApp {
         if self.model.settings.layout.show_command_line {
             egui::Panel::bottom("cmdline").show(root_ui, |ui| self.command_line(ui));
         }
+        if !self.model.activity.processes.is_empty() || self.model.activity.active_count() > 0 {
+            let palette = self.palette.clone();
+            egui::Panel::bottom("activity_area").show(root_ui, |ui| {
+                crate::ui::activity_view::strip(ui, &mut self.model, &palette);
+            });
+        }
         egui::CentralPanel::default().show(root_ui, |ui| self.panels(ui));
 
         let action = crate::ui::dialogs::show(ctx, &mut self.model);
@@ -1971,6 +2000,13 @@ impl eframe::App for RCommanderApp {
         if self.model.help.is_some() {
             crate::ui::help_window::show(ctx, &mut self.model, &mut self.help_ui, &palette);
         }
+        crate::ui::activity_view::window(ctx, &mut self.model, &palette);
+        crate::ui::activity_view::permission_dialog(ctx, &mut self.model, &palette);
+        crate::ui::activity_view::question_dialog(ctx, &mut self.model, &palette);
+        crate::ui::activity_view::request_window(ctx, &mut self.model, &palette);
+        crate::ui::preview_share_view::window(ctx, &mut self.model, &palette);
+        crate::ui::preview_share_view::offer_dialog(ctx, &mut self.model, &palette);
+        crate::ui::preview_share_view::shared_preview_window(ctx, &mut self.model, &palette);
         if self.model.show_transfer_manager {
             let palette = self.palette.clone();
             if crate::ui::transfer_window::show(ctx, &mut self.model, &palette) {

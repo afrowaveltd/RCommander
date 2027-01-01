@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 18;
+pub const SESSION_SCHEMA_VERSION: u32 = 19;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1776,6 +1776,57 @@ CREATE TABLE IF NOT EXISTS capability_provider_outcomes (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (profile_id, provider_id, capability_id)
 );
+"#,
+    },
+    Migration {
+        version: 19,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS agent_activity_processes (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    order_id TEXT,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_processes_profile
+    ON agent_activity_processes(profile_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS agent_activity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    process_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    stream TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_events_process
+    ON agent_activity_events(process_id, id DESC);
+CREATE TABLE IF NOT EXISTS preview_shares (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_preview_shares_profile
+    ON preview_shares(profile_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS agent_planning_records (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    order_id TEXT,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_agent_planning_profile
+    ON agent_planning_records(profile_id, updated_at DESC);
 "#,
     },
 ];

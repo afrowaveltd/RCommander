@@ -17135,3 +17135,22 @@ unavailable; the bounded local lexicon handles multiple expressions, boundaries,
 and translation coverage; and the Workplace panel distinguishes disclosure/public authorization,
 validates budget input and clears stale routing/execution state with EN/CS/AR localization. No new
 milestone scope, release or CORE.UX work.
+#### 2027-01-01 — CORE.UX.1 first slice implemented (working side by side)
+
+First implementation slice of CORE.UX per
+[Docs/COREUX1-2027-01-01.md](Docs/COREUX1-2027-01-01.md) and the owner order
+[Docs/Workplace/Orders-and-Tooling-2026-12-30.md](Docs/Workplace/Orders-and-Tooling-2026-12-30.md):
+bidirectional visible and revocable F3 preview sharing (code lines and image crops) bound to
+identity, profile, Order scope, assignment revision and source revision with pre-disclosure
+rechecks and recording-sink denial evidence; transparent agent activity area, internal read-only
+terminal views in either panel or detached window, independent per-process event slices,
+structured permission/question dialogs and a real broker-approved local developer operation;
+interactive planning with dependency alternatives, documented deviations, ORD.3-linked change
+checkpoints that pause only affected work and dependants, and experience-level explanation
+adapter. Also the confirmed KIT.2 follow-up corrections (public authorization binding and reviewed
+scope display, stale-result generation clearing, exact-vs-keyword native discovery matching,
+atomic functional acceptance clauses and separated available/unavailable benchmark metrics).
+Schema v19 additive tables; no release, no paid inference, no model downloads, no external
+publication. Durable copy/move recovery, remaining global human/agent parity audit, on-demand local
+AI memory diagnostics and a declared experience-level settings surface remain for subsequent
+dedicated slices; CORE.UX is not complete.

@@ -1,3 +1,70 @@
+# 2027-01-01 — CORE.UX.1 first slice handoff (working side by side)
+
+**Goal.** Execute the first implementation slice of CORE.UX from
+`Docs/Workplace/Orders-and-Tooling-2026-12-30.md` §CORE.UX, including the owner's remaining KIT.2
+review findings, on a dedicated branch from main `3efe97c4`, with tests, docs, PR and CI.
+
+**Branch / commits.** `feat/core-ux-1` based on `main` `3efe97c4`:
+- `722a640d` `fix(kit2): bind public authorization, clear stale discovery, honest native matching and functional acceptance`
+- (this slice commit(s) below; final SHA filled after commit)
+
+**Changed files / new modules.** `crates/rc-runtime/src/agent_activity.rs` (+ tests dir),
+`agent_planning.rs` (+ tests), `preview_sharing.rs` (+ tests), `capability_workshop.rs`,
+`capability_routing/tests.rs`, `toolkits/benchmark.rs` (debug removed), `toolkits/tests.rs`,
+`session_store.rs` (schema 19 additive tables: agent_activity_processes, agent_activity_events,
+preview_shares, agent_planning_records), `crates/rcommander/src/model/activity.rs`,
+`model/preview_share.rs`, `model/mod.rs`, `model/panel_surfaces.rs` (new `Activity` and
+`SharedPreview` surfaces), `model/{chatpane,workloadpane,workplacepane}.rs` (surface clearing),
+`ui/activity_view.rs`, `ui/preview_share_view.rs`, `ui/preview_share_view/tests.rs`,
+`ui/app.rs`, `ui/mod.rs`, `ui/viewer_window.rs`, `ui/capability_view.rs`, `tests/core_ux_acceptance.rs`,
+`tests/i18n_keys.rs`, both locale trees (EN/CS/AR, byte-identical), `Docs/COREUX1-2027-01-01.md`,
+`ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+
+**Key decisions.** Preview sharing reuses durable task DB/profile identity/Order authorization;
+only exact selections are materialized; every disclosure rechecks revocation/order/revision/digest
+and remote disclosure needs explicit authorization; denied requests transmit nothing to a
+recording sink. Activity reuses durable tasks store and broker permissions; local developer
+operations are fixed allowlisted read-only commands on a worker thread with bounded output; no
+external console; closing a view keeps the process; permission/user-question prompts are structured
+RCommander dialogs only. Planning uses runtime records bound to profile with sealed digests and
+references existing ORD.3 change requests; explanations keep identical safety content across
+experience levels. Copy/move recovery, global parity audit, local AI memory diagnostics and a
+declared experience setting are deferred.
+
+**Verification.** Windows 11, stable Rust 1.99, isolated temporary profiles, offline locked builds:
+  - `cargo fmt --all --check` — exit 0.
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` — exit 0.
+  - `cargo test --offline --locked --workspace` — exit 0: 101 suites, 4 990 passed, 0 failed, 45
+    ignored. (One first-run failure in `orders::docs::tests::concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lose_changes`
+    was an unrelated timing-sensitive test; it passed standalone and on the full rerun.)
+  - `cargo test --offline --locked --workspace --all-targets` — exit 0: 87 suites, 4 967 passed,
+    0 failed, 45 ignored.
+  - Focused: `agent_planning::tests` 4/4; `preview_sharing::tests` 3/3; `ui::activity_view::tests`
+    2/2 (includes a real `rustc --version` broker-approved local process, approved and denied
+    paths); `ui::preview_share_view::tests` 4/4 (code lines user→agent, image crop agent→user,
+    image crop user→agent, stale source rejection, remote pre-disclosure summary); `model::panel_surfaces::tests`
+    5/5; `i18n_keys` 7/7; `core_ux_acceptance` 1/1 (side-by-side scenario, two-customer order
+    isolation, revision replay, denial recording sink).
+  - Benchmark: `kit2_benchmark_separates_available_coverage_from_unavailable_capability_identification`
+    passed; existing baseline metrics preserved (exact binding 2/1.0, family coverage 0.9167).
+  - Localization: EN/CS/AR locale trees byte-identical (cmp), 126 keys added per tree.
+  - Release build: `cargo build --offline --locked --workspace --release` — exit 0 (7m12s full
+    workspace build; final incremental rcommander rebuild after the last UI poll addition 5m35s).
+  - Native GUI launch smoke (release binary, isolated `RCOMMANDER_CONFIG_DIR` temporary profile):
+    process alive and responding, main window title `RCommander - C:/Users/mukwano | C:/Users/mukwano`,
+    isolated profile created (`session.sqlite3`, `settings.toml`, household files). No manual
+    click-through was performed; the real GUI action dispatchers/model methods are exercised by
+    automated tests, and the actual local process path (`rustc --version`) is exercised by
+    `ui::activity_view::tests` and `core_ux_acceptance`.
+  - Windows GNU cross-check (`cargo check --offline --locked --workspace --target
+    x86_64-pc-windows-gnu`): exit 0 (1m58s).
+
+**Risks / unverified.** Production remote preview transport is not implemented (validated/denied
+with recording sink only); UI verified by automated dispatcher/model tests, acceptance integration
+test and app launch smoke rather than a full manual click-through; activity/preview/planning
+services have no CLI/MCP adapters yet; experience-level explanation adapter has no declared user
+setting yet. No release, paid inference, model downloads or external publication.
+
 # 2027-01-01 — KIT.2 follow-up handoff (production selection, Workshop workflow, honest discovery, lexicon and UI)
 
 **Goal.** Address the owner's focused KIT.2 follow-up on production toolkit selection, the native

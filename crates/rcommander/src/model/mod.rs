@@ -6,6 +6,7 @@
 //! without a display.
 
 pub mod actions;
+pub mod activity;
 pub mod agent_provider_tools;
 pub mod agent_wait_tools;
 pub mod agentworkspace;
@@ -61,6 +62,7 @@ pub mod orders;
 pub mod panel_surfaces;
 pub mod plugins;
 pub mod policy;
+pub mod preview_share;
 pub mod privacy;
 pub mod prompts;
 pub mod provider_discovery_job;
@@ -231,6 +233,13 @@ pub struct Panel {
     pub library: bool,
     /// Show the read-only Workplace (agents, tasks and background operations) in this panel.
     pub workplace: bool,
+    /// Show an agent activity terminal view in this panel.
+    pub activity: bool,
+    /// Which agent process this panel's activity view shows (independent per panel).
+    pub activity_process: Option<String>,
+    /// Show a delivered shared preview in this panel.
+    pub shared_preview: bool,
+    pub shared_preview_id: Option<String>,
 }
 
 impl Panel {
@@ -271,6 +280,10 @@ impl Panel {
             billing: false,
             library: false,
             workplace: false,
+            activity: false,
+            activity_process: None,
+            shared_preview: false,
+            shared_preview_id: None,
         }
     }
 
@@ -626,6 +639,15 @@ pub struct Model {
     /// The Model Library window is open (Phase 39.3–39.5).
     pub show_library_window: bool,
     pub show_workplace_window: bool,
+    /// CORE.UX.1 agent activity area, structured prompts and internal terminal views.
+    pub activity: activity::ActivityUiState,
+    pub activity_cancellation: rc_runtime::agent_activity::ActivityCancellationRegistry,
+    pub show_activity_window: bool,
+    pub activity_window_process: Option<String>,
+    /// CORE.UX.1 bidirectional shared previews.
+    pub preview_share: preview_share::PreviewShareUiState,
+    pub show_shared_preview_window: bool,
+    pub shared_preview_window_id: Option<String>,
     /// Token House residence window is open (Milestone 2E.10).
     pub show_home_window: bool,
     /// Hugging Face model storage / onboarding window.
@@ -1216,6 +1238,13 @@ impl Model {
             show_billing_window: false,
             show_library_window: false,
             show_workplace_window: false,
+            activity: activity::ActivityUiState::default(),
+            activity_cancellation: rc_runtime::agent_activity::ActivityCancellationRegistry::new(),
+            show_activity_window: false,
+            activity_window_process: None,
+            preview_share: preview_share::PreviewShareUiState::default(),
+            show_shared_preview_window: false,
+            shared_preview_window_id: None,
             show_home_window: false,
             show_hf_storage: false,
             show_hf_browser: false,

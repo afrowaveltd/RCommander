@@ -1,3 +1,66 @@
+## 2027-01-01 — CORE.UX.1 first slice (working side by side) and KIT.2 follow-up corrections
+
+Implemented on branch `feat/core-ux-1` from `main` `3efe97c4`; details, architecture, parity and
+gaps in [Docs/COREUX1-2027-01-01.md](Docs/COREUX1-2027-01-01.md). Summary:
+
+- **Confirmed KIT.2 findings fixed** (commit `722a640d`, tests first): public authorization is
+  gated to the reviewed selected workshop with stored public distribution and cleared on every
+  input/proposal change; reviewed stored scope is shown separately from draft fields (A→B→A
+  tested); stale discovery clears decision/execution/resolution/notice and bumps request
+  generation; native catalogue matching distinguishes exact candidates requiring verification
+  from keyword-only matches and unchecked sources; functional acceptance splits sentences into
+  atomic clauses so a transform keyword cannot verify extra requirements; benchmarks separate
+  available-tool coverage from unavailable-capability identification (translation case measured
+  with and without fixture).
+- **Shared previews**: `rc-runtime::preview_sharing` (schema v19 `preview_shares`) with explicit
+  line/crop selections, order scope/revision binding, pre-disclosure rechecks, revocation and
+  recording-sink denial evidence; native F3 viewer button, pre-disclosure summary dialog, share
+  list with revoke, agent-offer dialog with user-chosen open target (viewer window/left/right
+  panel), delivered content display for text and cropped images.
+- **Agent activity**: `rc-runtime::agent_activity` (schema v19 processes/events) with eight
+  states, streamed/events-only/final-result output modes, real allowlisted local developer
+  commands behind broker permission, cancellation registry, bounded per-process event paging;
+  bottom activity strip, independent panel views and detached window via new panel surfaces
+  (`activity`, `shared_preview`), structured permission and user-question dialogs, request form;
+  no external console, no automatic focus stealing, closing a view never terminates a process.
+- **Planning/autonomy**: `rc-runtime::agent_planning` (schema v19 records) with dependency
+  alternatives preserving functionality/language/performance/hardware/compatibility/cost/
+  maintainability/independence, explicit Rust replacement refusal, documented decisions/
+  deviations, ORD.3-linked checkpoints pausing only affected work and dependants (denial keeps
+  affected paused, independent work continues), experience-level explanation adapter with
+  identical required actions and safety warnings.
+- **Verification**: Windows 11, stable Rust 1.99, isolated temporary profiles, offline locked builds:
+  - `cargo fmt --all --check` — exit 0.
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` — exit 0.
+  - `cargo test --offline --locked --workspace` — exit 0: 101 suites, 4 990 passed, 0 failed, 45
+    ignored. (One first-run failure in `orders::docs::tests::concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lose_changes`
+    was an unrelated timing-sensitive test; it passed standalone and on the full rerun.)
+  - `cargo test --offline --locked --workspace --all-targets` — exit 0: 87 suites, 4 967 passed,
+    0 failed, 45 ignored.
+  - Focused: `agent_planning::tests` 4/4; `preview_sharing::tests` 3/3; `ui::activity_view::tests`
+    2/2 (includes a real `rustc --version` broker-approved local process, approved and denied
+    paths); `ui::preview_share_view::tests` 4/4 (code lines user→agent, image crop agent→user,
+    image crop user→agent, stale source rejection, remote pre-disclosure summary); `model::panel_surfaces::tests`
+    5/5; `i18n_keys` 7/7; `core_ux_acceptance` 1/1 (side-by-side scenario, two-customer order
+    isolation, revision replay, denial recording sink).
+  - Benchmark: `kit2_benchmark_separates_available_coverage_from_unavailable_capability_identification`
+    passed; existing baseline metrics preserved (exact binding 2/1.0, family coverage 0.9167).
+  - Localization: EN/CS/AR locale trees byte-identical (cmp), 126 keys added per tree.
+  - Release build: `cargo build --offline --locked --workspace --release` — exit 0 (7m12s full
+    workspace build; final incremental rcommander rebuild after the last UI poll addition 5m35s).
+  - Native GUI launch smoke (release binary, isolated `RCOMMANDER_CONFIG_DIR` temporary profile):
+    process alive and responding, main window title `RCommander - C:/Users/mukwano | C:/Users/mukwano`,
+    isolated profile created (`session.sqlite3`, `settings.toml`, household files). No manual
+    click-through was performed; the real GUI action dispatchers/model methods are exercised by
+    automated tests, and the actual local process path (`rustc --version`) is exercised by
+    `ui::activity_view::tests` and `core_ux_acceptance`.
+  - Windows GNU cross-check (`cargo check --offline --locked --workspace --target
+    x86_64-pc-windows-gnu`): exit 0 (1m58s)..
+- **Deferred / gaps**: durable copy/move recovery; remaining global human/agent parity audit;
+  on-demand local AI memory diagnostics; CLI/MCP adapters for activity/preview/planning services;
+  production remote preview transport; declared experience-level settings surface (no setting
+  invented). CORE.UX is not declared complete.
+
 ## 2026-12-28 — Milestone 2E.3 — Deterministic waiting, durable continuation events and zero-inference observation
 
 Architecture, state ownership, supported conditions, scheduling/observation strategy,

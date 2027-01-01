@@ -424,6 +424,7 @@ fn render(
                 let path = std::path::PathBuf::from(&state.path);
                 let _ = ui_state.load(&path);
             }
+            crate::ui::preview_share_view::viewer_invite_button(ui, model);
             ui.label(
                 RichText::new(ui_state.status())
                     .small()

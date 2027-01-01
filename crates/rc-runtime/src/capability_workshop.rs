@@ -771,7 +771,7 @@ impl CapabilityWorkshopService {
                 status: "native_candidate_requires_verification".into(),
                 existing_provider_ids,
                 unavailable_provider_ids,
-                native_alternatives: native_exact.iter().cloned().collect(),
+                native_alternatives: native_exact.to_vec(),
                 acquisition_proposal: None,
                 workshop_recommended: false,
                 steps,
@@ -2143,17 +2143,12 @@ fn criterion_mentions_transform(criterion_lower: &str, transform: &str) -> bool 
 /// as verified.
 fn criterion_clauses(criterion: &str) -> Vec<String> {
     let lowered = criterion.to_ascii_lowercase();
-    let mut normalized = lowered
-        .replace(" and ", "|")
-        .replace(" while ", "|")
-        .replace(" but ", "|")
-        .replace(" plus ", "|")
-        .replace(" also ", "|")
-        .replace(" & ", "|")
-        .replace(',', "|")
-        .replace(';', "|")
-        .replace('.', "|");
+    let mut normalized = lowered.replace(" and ", "|");
+    for marker in [" while ", " but ", " plus ", " also ", " & "] {
+        normalized = normalized.replace(marker, "|");
+    }
     normalized = normalized
+        .replace(&[',', ';', '.'][..], "|")
         .replace("preserving ", "|preserving ")
         .replace("preserve ", "|preserve ");
     normalized

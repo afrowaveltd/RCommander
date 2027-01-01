@@ -24,9 +24,11 @@
 
 #![recursion_limit = "512"]
 
+pub mod agent_activity;
 pub mod agent_browser;
 pub mod agent_consultation;
 pub mod agent_inbox;
+pub mod agent_planning;
 pub mod agent_provider;
 pub mod agent_provider_tools;
 pub mod agent_scheduler;
@@ -76,6 +78,7 @@ pub mod model_verification;
 pub mod native;
 pub mod orders;
 pub mod original_analysis;
+pub mod preview_sharing;
 pub mod project_transfer;
 pub mod proposal_recovery;
 pub mod provider_diagnostics;
