@@ -970,7 +970,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
         .unwrap();
     assert!(verified.verification.as_ref().unwrap().passed);
     let registration = workshop
-        .approve_and_register(&auth, &proposed.id, false, now + 14)
+        .approve_and_register(&auth, &proposed.id, false, None, now + 14)
         .unwrap();
     assert_eq!(registration.lifecycle_state, "active");
     // KIT.1 rediscovery through ordinary toolkit catalogue, no separate discovery system.
@@ -1059,7 +1059,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
     .unwrap();
     assert_eq!(
         workshop
-            .approve_and_register(&auth, &proposed2.id, false, now + 24)
+            .approve_and_register(&auth, &proposed2.id, false, None, now + 24)
             .unwrap_err()
             .code(),
         "workshop_artifact_changed_revalidation_required"
@@ -1134,17 +1134,19 @@ fn registration_distribution_scope_is_isolated_per_personal_project_household_an
         if scope == DistributionScope::Public {
             assert_eq!(
                 workshop
-                    .approve_and_register(&owner, &proposed.id, false, now + 100)
+                    .approve_and_register(&owner, &proposed.id, false, None, now + 100)
                     .unwrap_err()
                     .code(),
                 "public_distribution_requires_explicit_authorization"
             );
         }
+        let scope_digest = crate::capability_workshop::workshop_scope_digest(&proposed);
         let registration = workshop
             .approve_and_register(
                 &owner,
                 &proposed.id,
                 scope == DistributionScope::Public,
+                Some(&scope_digest),
                 now + index as i64 * 10 + 4,
             )
             .unwrap();
@@ -1251,7 +1253,7 @@ fn stale_assignment_refuses_publication_and_preserves_historical_workshop() {
     assert!(changed.order.current_assignment_revision > 1);
     assert_eq!(
         workshop
-            .approve_and_register(&owner, &proposed.id, false, now + 6)
+            .approve_and_register(&owner, &proposed.id, false, None, now + 6)
             .unwrap_err()
             .code(),
         "order_assignment_revision_stale"
@@ -1543,7 +1545,7 @@ fn workshop_functional_acceptance_checks_expected_output_and_reports_manual_revi
     assert_eq!(check.code, "transform_expectation_mismatch");
     assert!(
         workshop
-            .approve_and_register(&auth, &proposed.id, false, now + 4)
+            .approve_and_register(&auth, &proposed.id, false, None, now + 4)
             .is_err()
     );
     assert!(workshop.registrations(&auth).unwrap().is_empty());
@@ -1652,4 +1654,215 @@ fn local_lexicon_translates_multiple_terms_preserves_protected_spans_and_reports
     let unchanged = translate("foobar baz", "en", "cs");
     assert_eq!(unchanged["text"], "foobar baz");
     assert_eq!(unchanged["translation_status"], "unchanged");
+}
+
+#[test]
+fn public_distribution_authorization_is_bound_to_the_reviewed_scope_and_cleared_after_approval() {
+    let fx = Fx::new();
+    let (_router, workshop) = fx.workshop(CapabilityRouter::default_providers());
+    let auth = RoutingAuthorization::owner();
+    let now = 1_800_001_100;
+    let mut scope = workshop_scope("workshop.reverse_public", DistributionScope::Public);
+    scope.transform = "reverse_words".into();
+    scope.acceptance_criteria = vec!["Reverse words in the input".into()];
+    let proposed = workshop.propose_workshop(&auth, scope, now).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 1)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 2)
+        .unwrap();
+    let verified = workshop
+        .verify_workshop(&auth, &proposed.id, now + 3)
+        .unwrap();
+    assert_eq!(verified.state, "verified");
+    let digest = crate::capability_workshop::workshop_scope_digest(&verified);
+    // Public approval without the exact reviewed digest is refused even when the checkbox is true.
+    assert_eq!(
+        workshop
+            .approve_and_register(&auth, &proposed.id, true, None, now + 4)
+            .unwrap_err()
+            .code(),
+        "public_distribution_requires_explicit_authorization"
+    );
+    assert_eq!(
+        workshop
+            .approve_and_register(&auth, &proposed.id, true, Some("stale-digest"), now + 4)
+            .unwrap_err()
+            .code(),
+        "workshop_consent_scope_mismatch"
+    );
+    assert!(workshop.registrations(&auth).unwrap().is_empty());
+    let registration = workshop
+        .approve_and_register(&auth, &proposed.id, true, Some(&digest), now + 5)
+        .unwrap();
+    assert!(registration.public_authorized);
+    // A second approval after registration is rejected by state, so the authorization cannot be
+    // replayed or retained as a live grant.
+    assert!(
+        workshop
+            .approve_and_register(&auth, &proposed.id, true, Some(&digest), now + 6)
+            .is_err()
+    );
+    // Non-public scopes never record a public authorization even if the caller passes the flag.
+    let mut personal = workshop_scope("workshop.reverse_personal", DistributionScope::Personal);
+    personal.transform = "reverse_words".into();
+    personal.acceptance_criteria = vec!["Reverse words in the input".into()];
+    let personal = workshop
+        .propose_workshop(&auth, personal, now + 10)
+        .unwrap();
+    workshop
+        .consent_workshop(&auth, &personal.id, consent_for(&personal), now + 11)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &personal.id, now + 12)
+        .unwrap();
+    let personal = workshop
+        .verify_workshop(&auth, &personal.id, now + 13)
+        .unwrap();
+    let personal_digest = crate::capability_workshop::workshop_scope_digest(&personal);
+    let registration = workshop
+        .approve_and_register(&auth, &personal.id, true, Some(&personal_digest), now + 14)
+        .unwrap();
+    assert!(!registration.public_authorized);
+}
+
+#[test]
+fn missing_resolution_distinguishes_exact_native_candidates_keyword_matches_and_unchecked_sources()
+{
+    let fx = Fx::new();
+    let (_router, workshop) = fx.workshop(CapabilityRouter::default_providers());
+    let auth = RoutingAuthorization::owner();
+    // Exact native catalogue match (record.tool == "read_text_file"): candidate requiring
+    // verification, never immediately Workshop commissioning and never a verified binding.
+    let exact = workshop
+        .resolve_missing(&auth, "read_text_file", None)
+        .unwrap();
+    assert_eq!(exact.status, "native_candidate_requires_verification");
+    assert!(!exact.workshop_recommended);
+    assert!(exact.existing_provider_ids.is_empty());
+    assert!(
+        exact
+            .candidate_native_ids
+            .iter()
+            .any(|id| id == "file_manager_mcp__read_text_file"),
+        "candidates={:?}",
+        exact.candidate_native_ids
+    );
+    assert!(
+        exact
+            .native_alternatives
+            .contains(&"file_manager_mcp__read_text_file".to_string())
+    );
+    assert!(
+        exact
+            .explanation_codes
+            .iter()
+            .any(|code| code == "native_catalogue_match_requires_verification")
+    );
+    assert!(!exact.unchecked_sources.is_empty());
+    let step = exact
+        .discovery_steps
+        .iter()
+        .find(|step| step.source == "existing_native_catalogue")
+        .unwrap();
+    assert_eq!(step.outcome, "checked_exact_candidate");
+    // Keyword-only match ("git status" matches normalized tool name but is not an exact id):
+    // reported as unverified candidate, not as a functional capability.
+    let keyword = workshop.resolve_missing(&auth, "git status", None).unwrap();
+    assert!(
+        keyword
+            .keyword_only_native_ids
+            .iter()
+            .any(|id| id == "file_manager_mcp__git_status"),
+        "keyword_only={:?}",
+        keyword.keyword_only_native_ids
+    );
+    assert!(keyword.candidate_native_ids.is_empty());
+    assert!(keyword.existing_provider_ids.is_empty());
+    assert!(keyword.native_alternatives.is_empty());
+    assert_ne!(keyword.status, "available_ready");
+    assert!(
+        keyword
+            .explanation_codes
+            .iter()
+            .any(|code| code == "keyword_matches_require_verification")
+    );
+    // Genuine absence in checked sources keeps the unchecked-sources distinction.
+    let missing = workshop
+        .resolve_missing(&auth, CAPABILITY_TEXT_REVERSE_WORDS, None)
+        .unwrap();
+    assert!(missing.workshop_recommended);
+    assert!(!missing.unchecked_sources.is_empty());
+    assert!(missing.candidate_native_ids.is_empty());
+}
+
+#[test]
+fn functional_acceptance_does_not_silently_verify_additional_requirements_in_the_same_sentence() {
+    let fx = Fx::new();
+    let (_router, workshop) = fx.workshop(CapabilityRouter::default_providers());
+    let auth = RoutingAuthorization::owner();
+    let now = 1_800_001_500;
+    let mut scope = workshop_scope("workshop.reverse_whitespace", DistributionScope::Personal);
+    scope.transform = "reverse_words".into();
+    scope.acceptance_criteria = vec!["Reverse words and preserve all original whitespace.".into()];
+    let proposed = workshop.propose_workshop(&auth, scope, now).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 1)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 2)
+        .unwrap();
+    let verified = workshop
+        .verify_workshop(&auth, &proposed.id, now + 3)
+        .unwrap();
+    assert_eq!(verified.state, "verification_failed");
+    let verification = verified.verification.as_ref().unwrap();
+    let check = verification
+        .checks
+        .iter()
+        .find(|check| check.name == "functional_acceptance")
+        .unwrap();
+    assert!(!check.passed);
+    assert_eq!(check.code, "requirement_not_satisfied");
+    assert!(verification.manual_review_required);
+    assert!(
+        verification
+            .manual_review_criteria
+            .iter()
+            .any(|criterion| criterion.contains("preserve all original whitespace"))
+    );
+    assert!(
+        workshop
+            .approve_and_register(&auth, &proposed.id, false, None, now + 4)
+            .is_err()
+    );
+    // A requirement the built-in transform really satisfies stays verified without manual review.
+    let mut ok = workshop_scope(
+        "workshop.reverse_whitespace_ok",
+        DistributionScope::Personal,
+    );
+    ok.transform = "reverse_words".into();
+    ok.acceptance_criteria = vec![
+        "Reverse words in the input".into(),
+        "Preserve letter case".into(),
+    ];
+    let proposed = workshop.propose_workshop(&auth, ok, now + 10).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 11)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 12)
+        .unwrap();
+    let verified = workshop
+        .verify_workshop(&auth, &proposed.id, now + 13)
+        .unwrap();
+    assert_eq!(verified.state, "verified");
+    assert!(
+        !verified
+            .verification
+            .as_ref()
+            .unwrap()
+            .manual_review_required
+    );
 }

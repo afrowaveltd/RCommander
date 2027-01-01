@@ -1856,3 +1856,89 @@ fn kit2_late_catalogue_exact_selection_finds_tools_at_the_end_of_a_large_catalog
 fn rc_runtime_stage() -> crate::toolkits::ToolkitInvocationStage {
     crate::toolkits::ToolkitInvocationStage::Executed
 }
+
+#[test]
+fn kit2_benchmark_separates_available_coverage_from_unavailable_capability_identification() {
+    let fixture = Fixture::new();
+    let cases = benchmark::fresh_heldout_cases();
+    let with_fixture = benchmark::benchmark_deterministic(
+        &fixture.store,
+        &fixture.catalogue_with(true, None, None),
+        "kit2_fresh_translation_fixture",
+        &cases,
+        1_953_000_000,
+    );
+    let without_fixture = benchmark::benchmark_deterministic(
+        &fixture.store,
+        &fixture.catalogue_with(false, None, None),
+        "kit2_fresh_no_translation_fixture",
+        &cases,
+        1_953_000_001,
+    );
+    let with_case = with_fixture
+        .results
+        .iter()
+        .find(|row| row.id == "kx_multi_document_translation")
+        .unwrap();
+    let without_case = without_fixture
+        .results
+        .iter()
+        .find(|row| row.id == "kx_multi_document_translation")
+        .unwrap();
+    // With the translation fixture the translation family is available and measured for coverage.
+    assert!(with_case.expected_unavailable_families.is_empty());
+    assert!(
+        with_case
+            .expected_available_families
+            .contains(&"translation".to_string())
+    );
+    // Without the fixture, translation is an unavailable capability identified honestly instead
+    // of being counted as missed coverage of an available tool.
+    assert_eq!(
+        without_case.expected_unavailable_families,
+        vec!["translation".to_string()]
+    );
+    assert!(
+        without_case
+            .identified_unavailable_families
+            .contains(&"translation".to_string()),
+        "without fixture case={}",
+        serde_json::to_string_pretty(without_case).unwrap()
+    );
+    assert!(
+        without_case
+            .expected_available_families
+            .contains(&"document".to_string()),
+        "available families stay measured separately"
+    );
+    assert!(without_fixture.unavailable_capability_cases >= 1);
+    assert!(
+        without_fixture.unavailable_capability_identification_rate > 0.0,
+        "report={}",
+        serde_json::to_string_pretty(&without_fixture).unwrap()
+    );
+    assert_eq!(
+        without_fixture.unavailable_capability_correctly_identified_cases,
+        without_fixture.unavailable_capability_cases
+    );
+    // Existing baseline metrics are preserved unchanged alongside the new separated metrics.
+    assert_eq!(without_fixture.exact_binding_cases, 2);
+    assert_eq!(without_fixture.exact_binding_accuracy, 1.0);
+    println!(
+        "KIT2_SEPARATED_BENCHMARK={}",
+        serde_json::json!({
+            "with_fixture": {
+                "available_cases": with_fixture.available_capability_cases,
+                "available_complete": with_fixture.available_capability_complete_coverage_cases,
+                "unavailable_cases": with_fixture.unavailable_capability_cases,
+                "unavailable_identified": with_fixture.unavailable_capability_correctly_identified_cases,
+            },
+            "without_fixture": {
+                "available_cases": without_fixture.available_capability_cases,
+                "available_complete": without_fixture.available_capability_complete_coverage_cases,
+                "unavailable_cases": without_fixture.unavailable_capability_cases,
+                "unavailable_identified": without_fixture.unavailable_capability_correctly_identified_cases,
+            }
+        })
+    );
+}

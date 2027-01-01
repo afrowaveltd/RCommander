@@ -40,6 +40,9 @@ pub struct CapabilityUiState {
     pub consent_accepted: bool,
     pub public_authorized: bool,
     pub budget_invalid: bool,
+    /// Monotonic generation of the latest capability/discovery request. Results carrying an older
+    /// generation belong to obsolete inputs and are rejected instead of overwriting current state.
+    pub request_generation: u64,
     pub providers: Vec<ProviderCapability>,
     pub decision: Option<rc_runtime::capability_routing::RouteDecision>,
     pub execution: Option<CapabilityExecutionResult>,
@@ -180,14 +183,47 @@ impl Model {
             self.capability.notice = Some("storage_unavailable".into());
             return;
         };
+        self.capability.request_generation = self.capability.request_generation.wrapping_add(1);
+        let generation = self.capability.request_generation;
         let service = self.capability_service(store);
         let auth = self.capability_owner_auth();
         match service.execute(&auth, &request, now()) {
-            Ok(result) => self.apply_capability_result(result),
+            Ok(result) => {
+                let _ = self.capability_apply_delayed_result(generation, result);
+            }
             Err(error) => {
-                self.capability.notice = Some(format!("error:{}", error.code()));
+                if generation == self.capability.request_generation {
+                    self.capability.notice = Some(format!("error:{}", error.code()));
+                }
             }
         }
+    }
+
+    /// Apply a capability result only when it belongs to the latest request generation. A delayed
+    /// result for obsolete discovery/routing inputs is rejected without touching current state.
+    pub fn capability_apply_delayed_result(
+        &mut self,
+        generation: u64,
+        result: CapabilityTaskResult,
+    ) -> bool {
+        if generation != self.capability.request_generation {
+            return false;
+        }
+        self.apply_capability_result(result);
+        true
+    }
+
+    /// Any change of an editable scope field invalidates previous consent and public
+    /// authorization for the reviewed proposal and drops stale discovery results.
+    pub fn capability_scope_changed(&mut self) {
+        self.capability.consent_accepted = false;
+        self.capability.public_authorized = false;
+        self.capability_clear_stale_results();
+    }
+
+    fn capability_reset_workshop_authorizations(&mut self) {
+        self.capability.consent_accepted = false;
+        self.capability.public_authorized = false;
     }
 
     fn apply_capability_result(&mut self, result: CapabilityTaskResult) {
@@ -211,15 +247,15 @@ impl Model {
             self.capability.workshop_id = workshop.id.clone();
             self.capability.workshop = Some(workshop);
             if selected_changed {
-                self.capability.consent_accepted = false;
+                self.capability_reset_workshop_authorizations();
             }
         }
         if result.operation == "workshop_propose" {
-            self.capability.consent_accepted = false;
+            self.capability_reset_workshop_authorizations();
             self.capability.registration_id.clear();
         }
         if result.operation == "workshop_approve" {
-            self.capability.consent_accepted = false;
+            self.capability_reset_workshop_authorizations();
         }
         if !result.workshops.is_empty() || result.operation == "workshop_list" {
             self.capability.workshops = result.workshops.clone();
@@ -276,6 +312,7 @@ impl Model {
     }
 
     pub fn capability_propose_workshop(&mut self) {
+        self.capability_reset_workshop_authorizations();
         let capability = self.capability.capability_id.trim().to_string();
         let distribution = DistributionScope::parse(self.capability.distribution.trim())
             .unwrap_or(DistributionScope::Personal);
@@ -374,6 +411,19 @@ impl Model {
         }
         let workshop_id = self.capability.workshop_id.trim().to_string();
         let registration_id = self.capability.registration_id.trim().to_string();
+        let reviewed_digest = if operation == CapabilityTaskOperation::WorkshopApprove {
+            self.capability
+                .workshop
+                .as_ref()
+                .filter(|workshop| workshop.id == workshop_id)
+                .map(workshop_scope_digest)
+        } else {
+            None
+        };
+        if operation == CapabilityTaskOperation::WorkshopApprove && reviewed_digest.is_none() {
+            self.capability.notice = Some("error:workshop_inspect_required".into());
+            return;
+        }
         if matches!(
             operation,
             CapabilityTaskOperation::WorkshopDisable | CapabilityTaskOperation::WorkshopRemove
@@ -405,6 +455,7 @@ impl Model {
                 Some(registration_id)
             },
             public_authorized: self.capability.public_authorized,
+            scope_digest: reviewed_digest,
             rejection_reason: Some("owner rejected".into()),
             ..Default::default()
         };
@@ -412,11 +463,11 @@ impl Model {
     }
 
     /// Select a workshop from the visible list, refresh its reviewed record and clear any
-    /// carry-over consent or unrelated registration selection.
+    /// carry-over consent/public authorization or unrelated registration selection.
     pub fn capability_select_workshop(&mut self, workshop_id: &str) {
         let id = workshop_id.trim().to_string();
         self.capability.workshop_id = id.clone();
-        self.capability.consent_accepted = false;
+        self.capability_reset_workshop_authorizations();
         self.capability.workshop = None;
         if let Some(selected) = self.capability.registrations.iter().find(|registration| {
             registration.id == self.capability.registration_id && registration.workshop_id != id
@@ -444,9 +495,10 @@ impl Model {
         if self.capability.workshop_id != selected.workshop_id {
             self.capability.workshop_id = selected.workshop_id.clone();
             self.capability.workshop = None;
-            self.capability.consent_accepted = false;
+            self.capability_reset_workshop_authorizations();
         }
         self.capability.registration_id = selected.id;
+        self.capability_reset_workshop_authorizations();
     }
 
     /// Re-read registered providers after approve/disable/remove for the UI list.
@@ -492,11 +544,15 @@ impl Model {
         }
     }
 
-    /// A routing input changed or a fresh route was requested: old explanations/executions must
-    /// not masquerade as the answer for the new inputs.
+    /// A routing/discovery input changed or a fresh request was issued: old explanations,
+    /// executions, discovery results (including acquisition offers and workshop recommendations)
+    /// and notices must not masquerade as the answer for the new inputs. Older delayed results are
+    /// rejected by the bumped request generation.
     pub fn capability_clear_stale_results(&mut self) {
+        self.capability.request_generation = self.capability.request_generation.wrapping_add(1);
         self.capability.decision = None;
         self.capability.execution = None;
+        self.capability.resolution = None;
         self.capability.notice = None;
     }
 
@@ -878,5 +934,144 @@ mod tests {
         model.capability.text = "Cancel".into();
         model.capability_clear_stale_results();
         assert!(model.capability.execution.is_none());
+    }
+
+    #[test]
+    fn public_authorization_is_cleared_on_proposal_workshop_registration_and_scope_changes() {
+        let (_dir, mut model) = capability_fixture();
+        model.capability.distribution = "public".into();
+        configure_workshop(
+            &mut model,
+            "workshop.public_a",
+            "reverse_words",
+            "Reverse words in the input",
+        );
+        let first = model.capability.workshop_id.clone();
+        assert_eq!(
+            model
+                .capability
+                .workshop
+                .as_ref()
+                .map(|workshop| workshop.distribution_scope.code()),
+            Some("public")
+        );
+        model.capability.public_authorized = true;
+        model.capability.consent_accepted = true;
+        // Switching to another proposal clears the public authorization and consent.
+        configure_workshop(
+            &mut model,
+            "workshop.public_b",
+            "uppercase",
+            "Convert text to uppercase",
+        );
+        let second = model.capability.workshop_id.clone();
+        assert!(!model.capability.public_authorized);
+        assert!(!model.capability.consent_accepted);
+        model.capability.public_authorized = true;
+        model.capability_select_workshop(&first);
+        assert!(!model.capability.public_authorized);
+        assert!(!model.capability.consent_accepted);
+        model.capability.public_authorized = true;
+        model.capability_select_workshop(&second);
+        assert!(!model.capability.public_authorized);
+        // Editing any scope field of the draft clears authorization as well.
+        model.capability.public_authorized = true;
+        model.capability.consent_accepted = true;
+        model.capability.distribution = "personal".into();
+        model.capability_scope_changed();
+        assert!(!model.capability.public_authorized);
+        assert!(!model.capability.consent_accepted);
+        // Approving clears the authorization even when the checkbox was set before the call.
+        model.capability.distribution = "public".into();
+        configure_workshop(
+            &mut model,
+            "workshop.public_c",
+            "reverse_words",
+            "Reverse words in the input",
+        );
+        model.capability.public_authorized = true;
+        model.capability.consent_accepted = true;
+        model.capability_workshop_operation(CapabilityTaskOperation::WorkshopConsent);
+        model.capability_workshop_operation(CapabilityTaskOperation::WorkshopArtifact);
+        model.capability_workshop_operation(CapabilityTaskOperation::WorkshopVerify);
+        assert_eq!(
+            model
+                .capability
+                .workshop
+                .as_ref()
+                .map(|workshop| workshop.state.as_str()),
+            Some("verified")
+        );
+        model.capability.public_authorized = true;
+        model.capability_workshop_operation(CapabilityTaskOperation::WorkshopApprove);
+        assert_eq!(
+            model
+                .capability
+                .workshop
+                .as_ref()
+                .map(|workshop| workshop.state.as_str()),
+            Some("registered"),
+            "notice={:?}",
+            model.capability.notice
+        );
+        assert!(!model.capability.public_authorized);
+        let _ = first;
+    }
+
+    #[test]
+    fn stale_discovery_results_are_cleared_and_delayed_results_from_old_requests_rejected() {
+        let (_dir, mut model) = capability_fixture();
+        model.capability.capability_id = "image.edit".into();
+        model.capability_resolve_missing();
+        let resolution = model
+            .capability
+            .resolution
+            .clone()
+            .expect("image edit resolution");
+        assert!(resolution.acquisition_proposal.is_some());
+        assert!(
+            resolution
+                .steps
+                .iter()
+                .any(|step| step.contains("reviewed_acquisition_offers"))
+        );
+        let old_generation = model.capability.request_generation;
+        let old_result = CapabilityTaskResult {
+            schema_version: 1,
+            ok: true,
+            operation: "resolve_missing".into(),
+            providers: None,
+            decision: None,
+            execution: None,
+            resolution: Some(resolution),
+            workshop: None,
+            workshops: Vec::new(),
+            registration: None,
+            registrations: Vec::new(),
+            content_trust: "data_only".into(),
+            inference_used: false,
+        };
+        // Switching capability drops the old PhotoCraft offer and Workshop recommendation.
+        model.capability.capability_id = "translate_text_from_to".into();
+        model.capability_clear_stale_results();
+        assert!(model.capability.resolution.is_none());
+        assert!(model.capability.decision.is_none());
+        assert!(model.capability.execution.is_none());
+        // A delayed result belonging to the old request generation is rejected.
+        assert!(!model.capability_apply_delayed_result(old_generation, old_result.clone()));
+        assert!(model.capability.resolution.is_none());
+        // Even after a new resolution request, the old generation is still obsolete.
+        model.capability_resolve_missing();
+        let current = model.capability.request_generation;
+        assert_ne!(current, old_generation);
+        assert!(!model.capability_apply_delayed_result(old_generation, old_result));
+        assert_eq!(
+            model
+                .capability
+                .resolution
+                .as_ref()
+                .map(|row| row.capability_id.as_str()),
+            Some("translate_text_from_to")
+        );
     }
 }

@@ -2638,6 +2638,10 @@ impl ToolkitService {
                 context,
                 &pruned,
             )?;
+            // A successful recommendation must still report capabilities that were requested but
+            // are genuinely unavailable/unconfigured so callers can identify them honestly.
+            result.missing = parsed.missing.clone();
+            result.unauthorized = parsed.unauthorized.clone();
             result.recommendations = vec![view.clone()];
             result.recommendation = Some(view);
             result.toolkit_id = Some(tk.toolkit_id.clone());
