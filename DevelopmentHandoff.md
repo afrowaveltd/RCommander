@@ -1,3 +1,62 @@
+# 2027-01-01 — CORE.UX.2 follow-up handoff (protect the last good copy)
+
+**Goal.** Harden the shared copy/move path against recovery and concurrency risks from the owner
+follow-up order after PR #111: recover the previous destination before cleaning temporary files,
+bound source cleanup to verified work, make collision decisions hold at publication, and check what
+the user actually gets (responsiveness, priority, CLI/MCP parity).
+
+**Branch / commits.** `feat/core-ux-2-followup` from `main` `f203663d`:
+- `578d750b` `fix(coreux): protect last good destination and bound verified cleanup` (safety,
+  schema v21, recovery/reconciliation, bounded cleanup, publication collision, async dialog
+  planning, MCP copy outcome, priority documentation/test, locales, focused tests).
+- Documentation commit follows this entry; hosted CI/PR merge references are appended after
+  delivery.
+
+**Changed files / new modules.** `crates/rc-core/src/ops.rs` (managed same-volume move, publication
+hooks, expected target/backup flags, bounded verified walker, file state); `crates/rc-runtime/src/
+file_transfers.rs` + `file_transfers/tests.rs` (recovery journal, reconciliation before cleanup,
+identity-proven stage/backup handling, bounded runtime cleanup, legacy v20 handling, planning
+delay seam); `crates/rc-runtime/src/session_store.rs` (schema 21 additive columns; test-only
+strip helpers drop v20 transfer tables for faithful v3 migration test), `mailbox/tests.rs`;
+`crates/rcommander/src/model/{file_transfers.rs,mod.rs,tests.rs}` (async F5/F6 planning),
+`ui/dialogs.rs`, `agent_host.rs` (real MCP copy counters/errors); both EN/CS/AR locale trees;
+`Docs/COREUX2-Followup-2027-01-01.md`, `Docs/COREUX2-2027-01-01.md`,
+`Docs/File operations/{en,cs}.md`, plan/status/handoff.
+
+**Key decisions.** Persisted publication intent and backup ownership in the existing profile
+database (schema v21), not a second store; backups proved by filesystem identity/kind/length/time
+and destination snapshot, never by filename; reconcile actual filesystem state before deleting any
+temporary path, restore proven backup first, otherwise preserve and report; stage cleanup limited
+to recorded identity; legacy v20 ambiguity reported, never guessed; bounded source cleanup removes
+only verified originals with valid published counterpart and empty direct removal; collision
+snapshot rechecked at publication with atomic no-clobber or explicit exclusive-create fallback;
+GUI dialog plans/persists on a worker thread; priority kept as display/list ordering with the gap
+documented rather than a second scheduler; MCP host copy now honest about counts/errors; six new
+failure-code labels localized in both locale trees; no new grants; AI remains optional.
+
+**Verification.** Windows 11, stable Rust 1.99, isolated profiles, `--offline --locked`:
+- `cargo fmt --all --check` — exit 0; strict workspace all-targets clippy — exit 0.
+- Workspace tests — 101 suites, 5 034 passed, 0 failed, 46 ignored.
+- All-targets tests — 87 suites, 5 011 passed, 0 failed, 46 ignored.
+- Windows GNU cross-check — exit 0 (1m51s); release build — exit 0 (7m16s).
+- Focused `rc-runtime file_transfers::tests` — 33 passed, 1 ignored benchmark (not rerun);
+  `core_ux_acceptance` 2/2; `native_workflow` 4/4; `no_ai_file_manager` 9/9; `durable_waiting`
+  7/7; `i18n_keys` 7/7; `agent_host::tests` 8/8; `model::tests` 133/133; locale trees
+  byte-identical.
+
+**Known risks / unverified.** Fault-injected crash boundaries and simulated worker interruption,
+not real OS kill/power loss or new hardware disconnect tests; no new hardware benchmarks; fallback
+stream crash can leave a reserved partial destination reported as conflict; legacy v20 same-volume
+backup candidates only reported; priority display-only; MCP supports only overwrite subset; no
+standalone CLI copy/move; accepted async planning cannot be cancelled mid-enumeration (stop the
+created job through the manager); no manual GUI/RTL click-through. CORE.UX.1 review items remain
+visible in Docs/COREUX1-2027-01-01.md; WOPS.1–5, remote preview transport, global parity audit and
+AI memory diagnostics remain separate.
+
+**Next recommended step.** Owner review of the follow-up report, then the remaining CORE.UX slices
+(real constrained dispatcher/priority or updated claim, global parity audit including CLI/MCP queue
+controls, local AI memory diagnostics) rather than declaring CORE.UX complete.
+
 # 2027-01-01 — CORE.UX.2 handoff (copy and move that survive interruptions)
 
 **Goal.** Implement, test and deliver CORE.UX.2 from the owner order: durable resumable copy/move

@@ -1514,13 +1514,11 @@ fn transfer(ui: &mut egui::Ui, model: &mut Model, state: &mut TransferDialogStat
             return DialogAction::None;
         }
         let state = state.clone();
-        if state.background {
-            model.start_transfer(&state);
-        } else {
-            // The foreground choice also runs off the UI thread and opens the progress manager.
-            model.start_transfer_foreground(&state);
+        let accepted = model.start_transfer_async(&state, !state.background);
+        if accepted {
+            return DialogAction::Close;
         }
-        return DialogAction::Close;
+        return DialogAction::None;
     }
     DialogAction::None
 }

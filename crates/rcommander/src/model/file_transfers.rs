@@ -10,6 +10,15 @@ use rc_runtime::file_transfers::{
     TransferJobState, TransferKind, TransferRequest,
 };
 
+/// A transfer dialog request whose planning and persistence run on a worker thread so the GUI
+/// frame and other independent operations stay responsive.
+pub(crate) struct PendingTransferPlan {
+    receiver: std::sync::mpsc::Receiver<Result<FileTransferJob, TransferError>>,
+    service: FileTransferService,
+    owner: RoutingAuthorization,
+    foreground: bool,
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -179,6 +188,43 @@ impl Model {
         self.has_active_transfers()
     }
 
+    fn activate_transfer_job(
+        &mut self,
+        service: &FileTransferService,
+        owner: &RoutingAuthorization,
+        job: FileTransferJob,
+        foreground: bool,
+    ) -> Option<u64> {
+        let now = now_unix();
+        let id = job.record.id;
+        self.next_job_id = self.next_job_id.max(id + 1);
+        self.file_transfer_jobs.push(job.clone());
+        self.reported_transfer_jobs.remove(&id);
+        self.dismissed_transfer_jobs.remove(&id);
+        if job.record.state == TransferJobState::Failed {
+            self.reported_transfer_jobs.insert(id);
+            self.report_transfer_job_terminal(&job);
+            self.close_dialogs();
+            return Some(id);
+        }
+        if let Err(error) = service.start_job(owner, id, now) {
+            self.report_error(error.to_string());
+            self.reported_transfer_jobs.insert(id);
+            self.refresh_file_transfer_jobs(true);
+            self.close_dialogs();
+            return Some(id);
+        }
+        self.close_dialogs();
+        self.report(self.tf("status.copying", &[("count", "0"), ("total", "0")]));
+        if foreground {
+            // Foreground still runs off the UI thread; it opens the detailed progress manager
+            // immediately so the user sees the operation they asked to run now.
+            self.show_transfer_manager = true;
+        }
+        self.refresh_file_transfer_jobs(true);
+        Some(id)
+    }
+
     fn start_transfer_impl(
         &mut self,
         state: &TransferDialogState,
@@ -207,33 +253,75 @@ impl Model {
                 return None;
             }
         };
-        let id = job.record.id;
-        self.next_job_id = self.next_job_id.max(id + 1);
-        self.file_transfer_jobs.push(job.clone());
-        self.reported_transfer_jobs.remove(&id);
-        self.dismissed_transfer_jobs.remove(&id);
-        if job.record.state == TransferJobState::Failed {
-            self.reported_transfer_jobs.insert(id);
-            self.report_transfer_job_terminal(&job);
-            self.close_dialogs();
-            return Some(id);
+        self.activate_transfer_job(&service, &owner, job, foreground)
+    }
+
+    /// GUI dialog path: validate quickly, then plan and persist on a worker thread. Returns true
+    /// when the request was accepted (not when the job id exists yet).
+    pub fn start_transfer_async(&mut self, state: &TransferDialogState, foreground: bool) -> bool {
+        if let Err(message) = state.validate() {
+            self.report_error(message);
+            return false;
         }
-        if let Err(error) = service.start_job(&owner, id, now) {
-            self.report_error(error.to_string());
-            self.reported_transfer_jobs.insert(id);
-            self.refresh_file_transfer_jobs(true);
-            self.close_dialogs();
-            return Some(id);
-        }
+        let Some(service) = self.file_transfer_service.clone() else {
+            self.report_error(self.t("transfer.storage_unavailable"));
+            return false;
+        };
+        let request = match self.transfer_request_from_state(state) {
+            Ok(request) => request,
+            Err(message) => {
+                self.report_error(message);
+                return false;
+            }
+        };
+        let owner = self.transfer_owner();
+        let now = now_unix();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let service_for_thread = service.clone();
+        let owner_for_thread = owner.clone();
+        std::thread::spawn(move || {
+            let result = service_for_thread.create_job(&owner_for_thread, request, now);
+            let _ = sender.send(result);
+        });
+        self.pending_transfer_plans.push(PendingTransferPlan {
+            receiver,
+            service,
+            owner,
+            foreground,
+        });
         self.close_dialogs();
-        self.report(self.tf("status.copying", &[("count", "0"), ("total", "0")]));
-        if foreground {
-            // Foreground still runs off the UI thread; it opens the detailed progress manager
-            // immediately so the user sees the operation they asked to run now.
-            self.show_transfer_manager = true;
+        true
+    }
+
+    pub(crate) fn has_pending_transfer_plans(&self) -> bool {
+        !self.pending_transfer_plans.is_empty()
+    }
+
+    fn poll_pending_transfer_plans(&mut self) -> bool {
+        let mut finished = Vec::new();
+        let mut index = 0;
+        while index < self.pending_transfer_plans.len() {
+            let result = self.pending_transfer_plans[index].receiver.try_recv();
+            match result {
+                Ok(value) => {
+                    let plan = self.pending_transfer_plans.remove(index);
+                    finished.push((plan, value));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => index += 1,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_transfer_plans.remove(index);
+                }
+            }
         }
-        self.refresh_file_transfer_jobs(true);
-        Some(id)
+        for (plan, result) in finished {
+            match result {
+                Ok(job) => {
+                    self.activate_transfer_job(&plan.service, &plan.owner, job, plan.foreground);
+                }
+                Err(error) => self.report_error(error.to_string()),
+            }
+        }
+        self.has_pending_transfer_plans()
     }
 
     /// Start a copy/move on a worker thread (background queue).
@@ -341,6 +429,7 @@ impl Model {
     /// Advance delete handles and durable file-transfer snapshots. Returns true while at least
     /// one operation is active (queued, running or stopping).
     pub fn poll_transfers(&mut self) -> bool {
+        let pending_active = self.poll_pending_transfer_plans();
         let mut finished: Vec<OpResult> = Vec::new();
         for handle in self.transfers.iter_mut() {
             if !handle.poll() {
@@ -371,7 +460,7 @@ impl Model {
         if refresh && self.settings.behavior.refresh_after_operation {
             self.refresh_all();
         }
-        self.finish_transfer_refresh(false)
+        self.finish_transfer_refresh(false) || pending_active
     }
 
     pub fn has_active_file_transfers(&self) -> bool {
@@ -384,7 +473,9 @@ impl Model {
     }
 
     pub fn has_active_transfers(&self) -> bool {
-        !self.transfers.is_empty() || self.has_active_file_transfers()
+        !self.transfers.is_empty()
+            || self.has_active_file_transfers()
+            || self.has_pending_transfer_plans()
     }
 
     /// Cancel one operation by its job id. A denied or stale request does not signal a worker.

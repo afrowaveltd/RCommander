@@ -12,15 +12,30 @@ the target panel — you can type another path. Options in the dialog:
   automatically, or append (append is never replayed blindly after a crash),
 - **stop on error** — stop after the first failed item instead of continuing
   independent files (off by default),
-- **priority** (0–9) and **rate limit** (MiB/s, blank = unlimited),
+- **priority** (0–9) and **rate limit** (MiB/s, blank = unlimited). Priority is stored,
+  displayed and list-ordered, but jobs are not capacity-limited in this version, so it does
+  not yet reorder running work (documented gap; no second scheduler),
 - **background** — queue the transfer without opening the progress manager. The
   foreground choice also runs on a worker thread and opens the manager immediately.
+  Planning and persistence also run off the GUI thread so the window stays responsive.
 
 A move inside the same file system is a rename and takes no time; across
 filesystems the data is copied, verified and only then is the source removed. A
 source is never deleted after a partial failure, a skipped descendant, an
-unreadable child or a cleanup error. If cleanup fails the job states explicitly
-that both copies remain and keeps the source in place.
+unreadable child or a cleanup error. Cleanup removes only entries proven to be the
+verified originals with a valid published counterpart and removes directories only
+when empty; uncertain or newly added entries are preserved and reported. If cleanup
+fails the job states actual removed/retained results and keeps the remaining source
+in place.
+
+Publication preserves the previous destination in a job-owned backup. If the
+replacement fails, or a restart finds an interrupted publication, RCommander
+reconciles the persisted intent with the actual files (identity, length, time)
+before deleting any temporary file, restores the previous destination when safe,
+and otherwise preserves the copies and reports where they remain. A competing
+writer's destination is never overwritten. An append is never replayed blindly,
+and a source is never deleted just because destination bytes happen to match.
+Legacy v20 backup candidates are reported for review rather than guessed.
 
 All file operations work with AI disabled and do not depend on a model, provider
 or running Order.
@@ -117,9 +132,18 @@ button, which is enough for the common case of one transfer at a time.
 ## Limitations and recovery boundaries
 
 - Resume granularity is per item: an interrupted file copy restarts that file from
-  zero; completed items are not repeated. A narrow crash after a file was published
-  but before its success record was saved surfaces a collision for review instead
-  of duplicating or blindly overwriting it (approve replacement or skip/rename).
+  zero; completed items are not repeated. Interrupted publication and the window
+  after publication before the success record are reconciled from persisted
+  evidence; ambiguous legacy data is preserved for review.
+- On filesystems without working hard links, create/rename publication falls back
+  to an exclusive-create destination reservation and then streams staged bytes. A
+  crash during that stream can leave a partial reserved destination; recovery
+  reports a conflict and preserves the source/stage without overwriting a
+  competitor.
+- Priority (0–9) is display/list ordering only until a capacity-constrained
+  dispatcher is added. The standalone CLI has no copy/move command; MCP copy/move
+  supports overwrite only (no verify, priority, rate limit, stop-on-error, pause/
+  resume or bulk actions).
 - Real same-volume and cross-device (C:/E:) moves are covered; actual USB removal,
   network loss and a physically substituted second volume were simulated with
   deterministic fault injection and identity substitution because that hardware

@@ -3071,3 +3071,84 @@ mod parent_row {
         );
     }
 }
+
+#[test]
+fn f5_f6_dialog_planning_runs_off_gui_thread_and_independent_work_finishes() {
+    let (left_dir, right_dir, mut model) = fixture();
+    let alpha_source = left_dir.path().join("alpha.txt");
+    rc_runtime::file_transfers::set_planning_delay_for_test(Some((
+        alpha_source,
+        std::time::Duration::from_millis(700),
+    )));
+    model.left.selection.set(["alpha.txt"]);
+    let alpha_state = TransferDialogState {
+        ask_overwrite: false,
+        background: true,
+        overwrite: rc_core::ops::OverwriteMode::Overwrite,
+        ..TransferDialogState::new(
+            false,
+            model.selected_paths(),
+            right_dir.path().to_string_lossy().to_string(),
+        )
+    };
+    let started = std::time::Instant::now();
+    assert!(model.start_transfer_async(&alpha_state, false));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(250),
+        "dialog planning must return immediately: {:?}",
+        started.elapsed()
+    );
+    assert!(model.is_busy());
+    assert!(model.has_pending_transfer_plans());
+    // Independent work runs while the delayed enumeration is in flight.
+    let beta_dest = right_dir.path().join("beta-out");
+    fs::create_dir_all(&beta_dest).unwrap();
+    model.left.selection.set(["beta.log"]);
+    let beta_state = TransferDialogState {
+        ask_overwrite: false,
+        background: true,
+        overwrite: rc_core::ops::OverwriteMode::Overwrite,
+        ..TransferDialogState::new(
+            false,
+            model.selected_paths(),
+            beta_dest.to_string_lossy().to_string(),
+        )
+    };
+    let beta_started = std::time::Instant::now();
+    let beta_job = model.start_transfer(&beta_state).expect("independent job");
+    assert!(beta_job > 0);
+    assert!(
+        beta_started.elapsed() < std::time::Duration::from_millis(300),
+        "independent job start must not wait for the delayed plan: {:?}",
+        beta_started.elapsed()
+    );
+    let mut guard = 0;
+    while !beta_dest.join("beta.log").exists() && guard < 100 {
+        model.poll_transfers();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        guard += 1;
+    }
+    assert!(
+        beta_dest.join("beta.log").exists(),
+        "independent copy finished first"
+    );
+    assert!(
+        model.has_pending_transfer_plans(),
+        "alpha plan still in flight or just queued"
+    );
+    rc_runtime::file_transfers::set_planning_delay_for_test(None);
+    guard = 0;
+    while model.is_busy() && guard < 600 {
+        model.poll_transfers();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        guard += 1;
+    }
+    assert!(!model.is_busy(), "both transfers settled");
+    assert!(right_dir.path().join("alpha.txt").exists());
+    assert_eq!(
+        fs::read(right_dir.path().join("alpha.txt")).unwrap(),
+        b"aaa"
+    );
+    assert_eq!(fs::read(beta_dest.join("beta.log")).unwrap(), b"bbbb");
+    rc_runtime::file_transfers::set_planning_delay_for_test(None);
+}
