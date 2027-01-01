@@ -22899,3 +22899,55 @@ Implemented:
   60 (Windows authentication guard) in commit d91fde14 without weakening any check. PR verified and
   squash-merged into main at d76e3621; remote and local feature branches cleaned up. No release
   published. Laya/Tev1 measurements not run/downloaded.
+
+
+#### 2027-01-01 — KIT.2 production follow-up implemented
+
+Focused production-correctness and end-to-end usability follow-up to KIT.2 per
+[Docs/KIT2-Followup-2027-01-01.md](Docs/KIT2-Followup-2027-01-01.md). Confirmed and corrected:
+- Production toolkit selection now applies active-toolkit selection against the complete eligible
+  catalogue before provider-facing limits; late/middle/early selected tools, overlapping
+  selections, pins, unavailable and owner-revoked tools are covered by production request tests
+  (200-tool fixture) plus late-catalogue exact selection at indices 100/500/995 of a 1,000-tool
+  benchmark catalogue.
+- Native Workplace Workshop actions route `WorkshopConsent` through the dedicated consent path;
+  consent carries a `workshop_scope_digest`, is reset on proposal/workshop selection changes and is
+  re-checked at approval; workshop and registration rows are selectable; stale/unrelated cached
+  registration IDs can no longer disable/remove another workshop's registration; active
+  workshop registrations are included in the Model KIT.1 toolkit catalogue. Multiple workshops,
+  switching, rejection, approval, disable, removal, restart and stale selection are tested.
+- `resolve_missing` now reports only real discovery work with structured `discovery_steps` and
+  honest outcomes (`checked_with_matches`, `checked_no_match`, `unavailable`, `not_configured`,
+  `not_checked`, `failed`, `unknown`); incomplete sources yield
+  `not_found_in_checked_sources`/`unchecked_sources_remain` instead of claiming genuine absence.
+- Declarative Workshop verification validates independent expected outputs for `reverse_words`,
+  `uppercase` and `word_count` (including boundary/Unicode/whitespace cases), rejects transform
+  expectation mismatches, and reports `manual_review_required` criteria while preserving digest-
+  bound approval/revalidation.
+- Local lexicon translation handles multiple recognized expressions, token/word boundaries,
+  punctuation, repeated whitespace, protected placeholders/URLs/markup/code spans/numbers and
+  EN/CS/AR direct/pivot paths; output carries `translation_status` (complete/partial/unchanged) and
+  `untranslated_terms`; provider version 1.1.0 / lexicon-v2 remains an honestly limited lexicon.
+- Workplace panel has distinct remote-disclosure and public-distribution labels/explanations,
+  validated micros budget input distinguishing blank/explicit zero/invalid (invalid never drops the
+  constraint), clears stale execution/results on fresh route or edits, localizes remaining
+  dynamic/check/discovery/translation text in EN/CS/AR (locale trees byte-identical), and exposes
+  selectable registrations/workshops.
+
+No finding was wholly disproved; backend consent booleans and registered-provider inventory were
+already real checks, but the UI/scope-binding and static discovery-step claims were confirmed.
+
+Local validation (Windows 11, stable Rust 1.99, isolated temporary profiles, Git Bash build env):
+`cargo fmt --all --check` exit 0; `cargo clippy --offline --workspace --all-targets -- -D warnings`
+exit 0; `cargo test --offline --workspace` exit 0 (100 suites, 4 966 passed, 0 failed, 45 ignored);
+`cargo test --offline --workspace --all-targets` exit 0 (86 suites, 4 943 passed, 0 failed, 45
+ignored); `cargo check --offline --locked --workspace --all-targets --target
+x86_64-pc-windows-gnu` exit 0; `cargo build --offline --locked --workspace --release` exit 0
+(8m01s). Focused: capability_routing 14/14, toolkits 8/8, model capability 4/4, UI dispatcher 1/1,
+i18n_keys 7/7, capability_cli 1/1, late production selection 1/1, provider measurement 1/1.
+Fresh benchmark rerun: exact binding 2 cases/1.0 accuracy, family coverage 0.9167, complete
+multi-capability 0.5, incorrect effect class 0, clarification option cases 1/1.0, mean latency
+1,127 µs. Late-catalogue selection measured at indices 100/500/995 (all explicit, 4,098/3,582/
+3,432 µs). Native release GUI launch smoke: process alive, window title `RCommander - …`,
+isolated profile created; no interactive click-through was performed. Hosted CI and merge are
+recorded after PR verification; no release published, no CORE.UX work, no Laya/Tev1 measurements.

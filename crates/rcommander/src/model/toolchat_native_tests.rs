@@ -922,3 +922,105 @@ fn kit2_production_provider_requests_use_compact_active_toolkit_without_full_cat
         small["measured_request_bytes"]
     );
 }
+
+#[test]
+fn kit2_late_middle_overlapping_pinned_unavailable_and_denied_selection_stay_bounded() {
+    // A selected tool whose catalogue position is beyond the ordinary offered-tool limit must
+    // still be offered: selection applies to the complete eligible catalogue first.
+    for indices in [vec![0usize, 1], vec![100, 101], vec![195, 196, 197]] {
+        let (_dir, mut model, requests) = measurement_fixture(200, indices.clone(), false);
+        model.chat_session.input = "Measure the bounded selection.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let guard = requests.lock().unwrap();
+        let names = &guard[0].tools;
+        for index in &indices {
+            let expected = format!("fixture__fixture_tool_{index:03}");
+            assert!(
+                names.iter().any(|tool| tool.name == expected),
+                "selected {expected} missing from offered tools"
+            );
+        }
+        assert!(names.len() <= 32, "offered tool limit must stay bounded");
+        assert!(
+            names
+                .iter()
+                .any(|tool| tool.name.contains("find_capabilities"))
+        );
+    }
+
+    // Overlapping explicit/recommended/pinned sources deduplicate.
+    let (_dir, mut model, requests) = measurement_fixture(200, vec![195, 195], false);
+    let store = model.durable_task_store.clone().unwrap();
+    let profile_id = rc_runtime::session_store::profile_identity(&model.config_dir());
+    let service = rc_runtime::toolkits::ToolkitService::new(store, model.toolkit_catalogue());
+    let ctx = rc_runtime::toolkits::ToolkitContext::new(
+        rc_runtime::toolkits::ToolkitScope::new(profile_id, "owner"),
+        "default",
+    );
+    let pin = rc_runtime::toolkits::ToolkitTaskRequest {
+        operation: Some(rc_runtime::toolkits::ToolkitTaskOperation::Pin),
+        tool_id: Some("fixture__fixture_tool_198".into()),
+        ..Default::default()
+    };
+    service.execute(&ctx, &pin, 1_900_000_002).unwrap();
+    model.chat_session.input = "Measure overlapping selection and pin.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    {
+        let guard = requests.lock().unwrap();
+        let count_195 = guard[0]
+            .tools
+            .iter()
+            .filter(|tool| tool.name == "fixture__fixture_tool_195")
+            .count();
+        let count_198 = guard[0]
+            .tools
+            .iter()
+            .filter(|tool| tool.name == "fixture__fixture_tool_198")
+            .count();
+        assert_eq!(count_195, 1, "overlapping selections must deduplicate");
+        assert_eq!(count_198, 1, "pinned late tool must be offered");
+    }
+
+    // A tool whose definition became unavailable is not offered even when selected.
+    let (_dir, mut model, requests) = measurement_fixture(200, vec![199], false);
+    model.settings.agent.mcp_servers[0].tools[199].definition = None;
+    model.chat_session.input = "Measure unavailable selection.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    {
+        let guard = requests.lock().unwrap();
+        assert!(
+            !guard[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "fixture__fixture_tool_199"),
+            "unavailable selected tool must not be offered"
+        );
+        assert!(
+            guard[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name.contains("find_capabilities"))
+        );
+    }
+
+    // Owner revocation (denied trust) removes a previously selected tool from the offer.
+    let (_dir, mut model, requests) = measurement_fixture(200, vec![197], false);
+    model.settings.agent.mcp_servers[0].tools[197].trust = rc_core::mcptools::ToolTrust::Deny;
+    model.chat_session.input = "Measure revoked selection.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    {
+        let guard = requests.lock().unwrap();
+        assert!(
+            !guard[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "fixture__fixture_tool_197"),
+            "revoked selected tool must not be offered"
+        );
+        assert!(guard[0].tools.len() <= 32);
+    }
+}

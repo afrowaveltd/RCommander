@@ -1772,7 +1772,7 @@ pub fn validate_input_schema(schema: &Value, input: &Value) -> Result<(), String
 // ---------------------------------------------------------------------------------------------
 
 pub const LOCAL_LEXICON_PROVIDER_ID: &str = "native.local_lexicon.translate_text_from_to";
-const LOCAL_LEXICON_VERSION: &str = "1.0.0";
+const LOCAL_LEXICON_VERSION: &str = "1.1.0";
 const LOCAL_LEXICON_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
@@ -1793,7 +1793,7 @@ impl CapabilityProvider for LocalLexiconTranslator {
     fn descriptor(&self) -> ProviderCapability {
         let schema: Value = serde_json::from_str(LOCAL_LEXICON_SCHEMA).unwrap_or(Value::Null);
         let revision = hash_bytes(
-            format!("{LOCAL_LEXICON_VERSION}|{LOCAL_LEXICON_SCHEMA}|lexicon-v1").as_bytes(),
+            format!("{LOCAL_LEXICON_VERSION}|{LOCAL_LEXICON_SCHEMA}|lexicon-v2").as_bytes(),
         );
         ProviderCapability {
             provider_id: LOCAL_LEXICON_PROVIDER_ID.into(),
@@ -1816,7 +1816,9 @@ impl CapabilityProvider for LocalLexiconTranslator {
                     "text": {"type": "string"},
                     "source_language": {"type": "string"},
                     "target_language": {"type": "string"},
-                    "translation_mode": {"type": "string"}
+                    "translation_mode": {"type": "string"},
+                    "translation_status": {"type": "string", "enum": ["complete", "partial", "unchanged"]},
+                    "untranslated_terms": {"type": "array", "items": {"type": "string"}}
                 },
                 "required": ["text", "source_language", "target_language"]
             })),
@@ -1885,33 +1887,66 @@ impl CapabilityProvider for LocalLexiconTranslator {
                 "text": text,
                 "source_language": source,
                 "target_language": target,
-                "translation_mode": "direct"
+                "translation_mode": "direct",
+                "translation_status": "unchanged",
+                "untranslated_terms": []
             }));
         }
-        let (translated, mode) = lexicon_translate(text, &source, &target).ok_or_else(|| {
+        let result = lexicon_translate(text, &source, &target).ok_or_else(|| {
             ProviderExecutionError::failed("unsupported_language_pair", "unsupported language pair")
         })?;
         Ok(json!({
-            "text": translated,
+            "text": result.text,
             "source_language": source,
             "target_language": target,
-            "translation_mode": mode
+            "translation_mode": result.mode,
+            "translation_status": result.status,
+            "untranslated_terms": result.untranslated_terms
         }))
     }
 }
 
-fn lexicon_translate(text: &str, source: &str, target: &str) -> Option<(String, &'static str)> {
+struct LexiconResult {
+    text: String,
+    status: &'static str,
+    mode: &'static str,
+    untranslated_terms: Vec<String>,
+}
+
+fn lexicon_translate(text: &str, source: &str, target: &str) -> Option<LexiconResult> {
     let languages = lexicon_languages();
     let direct = languages
         .iter()
         .any(|(from, to, _)| *from == source && *to == target);
     if direct {
-        return Some((translate_segments(text, source, target), "direct"));
+        let translated = translate_segments(text, source, target);
+        return Some(LexiconResult {
+            text: translated.text,
+            status: translated.status,
+            mode: "direct",
+            untranslated_terms: translated.untranslated_terms,
+        });
     }
     if source != "en" && target != "en" {
         let first = translate_segments(text, source, "en");
-        let second = translate_segments(&first, "en", target);
-        return Some((second, "pivot"));
+        let second = translate_segments(&first.text, "en", target);
+        let mut unknown = first.untranslated_terms;
+        unknown.extend(second.untranslated_terms);
+        unknown.sort();
+        unknown.dedup();
+        let status = if second.text == text {
+            "unchanged"
+        } else if first.status == "complete" && second.status == "complete" {
+            "complete"
+        } else {
+            "partial"
+        };
+        return Some(LexiconResult {
+            text: second.text,
+            status,
+            mode: "pivot",
+            untranslated_terms: unknown,
+        });
     }
     None
 }
@@ -2015,57 +2050,204 @@ const AR_EN: &[(&str, &str)] = &[
     ("نص", "text"),
 ];
 
-/// Translate preserving placeholders, tags, URLs, code spans, numbers and whitespace. Exact
-/// phrases are matched first, then the bounded word lexicon; unknown words are left unchanged so
-/// the provider never claims to translate what it does not know.
-fn translate_segments(text: &str, source: &str, target: &str) -> String {
+/// Bounded lexicon translation result. `status` distinguishes a fully lexicon-translated text
+/// (`complete`), a mix of translated and unsupported content (`partial`), and text that produced
+/// no change (`unchanged`). Protected spans are never inspected or translated.
+struct SegmentTranslation {
+    text: String,
+    status: &'static str,
+    untranslated_terms: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LexToken {
+    Word(String),
+    Whitespace(String),
+    Punctuation(String),
+    Protected(String),
+}
+
+fn tokenize_lexicon(text: &str) -> Vec<LexToken> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\u{E000}' {
+            let mut end = index + 1;
+            while end < chars.len() && chars[end] != '\u{E001}' {
+                end += 1;
+            }
+            if end < chars.len() {
+                tokens.push(LexToken::Protected(chars[index..=end].iter().collect()));
+                index = end + 1;
+                continue;
+            }
+        }
+        if chars[index].is_whitespace() {
+            let start = index;
+            while index < chars.len() && chars[index].is_whitespace() {
+                index += 1;
+            }
+            tokens.push(LexToken::Whitespace(chars[start..index].iter().collect()));
+        } else if chars[index].is_alphanumeric() {
+            let start = index;
+            while index < chars.len() && chars[index].is_alphanumeric() {
+                index += 1;
+            }
+            tokens.push(LexToken::Word(chars[start..index].iter().collect()));
+        } else {
+            tokens.push(LexToken::Punctuation(chars[index].to_string()));
+            index += 1;
+        }
+    }
+    tokens
+}
+
+fn token_match_key(token: &LexToken) -> Option<String> {
+    match token {
+        LexToken::Word(word) | LexToken::Punctuation(word) => Some(word.to_lowercase()),
+        _ => None,
+    }
+}
+
+/// Translate one direct pair with the bounded lexicon. Exact multi-word phrases are matched first
+/// at token boundaries; multiple recognized expressions in one input are all translated. Protected
+/// spans (placeholders, markup, URLs, code spans), punctuation, numbers and whitespace are kept.
+fn translate_segments(text: &str, source: &str, target: &str) -> SegmentTranslation {
     let table: &[(&str, &str)] = match (source, target) {
         ("en", "cs") => EN_CS,
         ("cs", "en") => CS_EN,
         ("en", "ar") => EN_AR,
         ("ar", "en") => AR_EN,
-        _ => return text.to_string(),
+        _ => {
+            return SegmentTranslation {
+                text: text.to_string(),
+                status: "unchanged",
+                untranslated_terms: Vec::new(),
+            };
+        }
     };
-    for (from, to) in table {
-        if from.chars().count() > 3 && text.contains(from) {
-            return replace_preserving_protected(text, from, to);
-        }
-    }
-    let mut output = Vec::new();
-    let mut protected = Vec::new();
     let (masked, placeholders) = mask_protected(text);
-    for token in masked.split_inclusive(char::is_whitespace) {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
-            output.push(token.to_string());
+    let tokens = tokenize_lexicon(&masked);
+    // Pre-tokenize the lexicon into matching keys, longest phrase first so "Good morning" wins
+    // over the single word "morning"/"Good"; empty targets are ignored to preserve whitespace.
+    let mut entries: Vec<(Vec<String>, String, usize)> = table
+        .iter()
+        .filter(|(_, to)| !to.is_empty())
+        .filter_map(|(from, to)| {
+            let keys: Vec<String> = tokenize_lexicon(&from.to_lowercase())
+                .iter()
+                .filter_map(token_match_key)
+                .collect();
+            if keys.is_empty() {
+                return None;
+            }
+            let words = keys.len();
+            Some((keys, (*to).to_string(), words))
+        })
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
+    let mut output = String::new();
+    let mut matched_words = 0usize;
+    let mut unknown_words: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if token_match_key(&tokens[index]).is_none() {
+            match &tokens[index] {
+                LexToken::Whitespace(raw)
+                | LexToken::Protected(raw)
+                | LexToken::Punctuation(raw) => {
+                    output.push_str(raw);
+                }
+                LexToken::Word(word) => output.push_str(word),
+            }
+            index += 1;
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        let translated = table
-            .iter()
-            .find(|(from, _)| {
-                from.eq_ignore_ascii_case(trimmed) || from.to_ascii_lowercase() == lower
-            })
-            .map(|(_, to)| *to)
-            .unwrap_or(trimmed);
-        if translated.is_empty() {
+        if matches!(tokens[index], LexToken::Punctuation(_)) {
+            if let LexToken::Punctuation(raw) = &tokens[index] {
+                output.push_str(raw);
+            }
+            index += 1;
             continue;
         }
-        let leading = &token[..token.len() - token.trim_start().len()];
-        let trailing_len = token.trim_end().len();
-        let trailing = &token[trailing_len..];
-        output.push(format!("{leading}{translated}{trailing}"));
-        protected.push(());
+        let is_number = matches!(&tokens[index], LexToken::Word(word) if word.chars().all(|c| c.is_ascii_digit()));
+        if is_number {
+            if let LexToken::Word(word) = &tokens[index] {
+                output.push_str(word);
+            }
+            index += 1;
+            continue;
+        }
+        // Try the longest phrase starting at this word, ignoring whitespace tokens between the
+        // phrase's tokens (the matched range consumes them exactly once).
+        let mut best: Option<(usize, usize, String)> = None;
+        for (keys, target_text, _) in &entries {
+            let mut token_positions = Vec::new();
+            let mut token_index = index;
+            let mut key_index = 0usize;
+            while token_index < tokens.len() && key_index < keys.len() {
+                match &tokens[token_index] {
+                    LexToken::Whitespace(_) => {
+                        token_index += 1;
+                    }
+                    token => {
+                        if token_match_key(token).as_deref() == Some(keys[key_index].as_str()) {
+                            token_positions.push(token_index);
+                            key_index += 1;
+                            token_index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            if key_index == keys.len() && !token_positions.is_empty() {
+                let start = index;
+                let end = *token_positions.last().unwrap_or(&index);
+                let consumed = end - start + 1;
+                let words = token_positions
+                    .iter()
+                    .filter(|position| matches!(tokens[**position], LexToken::Word(_)))
+                    .count();
+                if consumed > 0 {
+                    best = Some((consumed, words, target_text.clone()));
+                    break; // entries are sorted longest first
+                }
+            }
+        }
+        if let Some((consumed, words, target_text)) = best {
+            output.push_str(&target_text);
+            matched_words += words;
+            index += consumed;
+        } else {
+            match &tokens[index] {
+                LexToken::Word(word) => {
+                    output.push_str(word);
+                    unknown_words.push(word.clone());
+                }
+                LexToken::Whitespace(raw)
+                | LexToken::Protected(raw)
+                | LexToken::Punctuation(raw) => output.push_str(raw),
+            }
+            index += 1;
+        }
     }
-    let _ = protected;
-    let joined = output.concat();
-    restore_protected(&joined, &placeholders)
-}
-
-fn replace_preserving_protected(text: &str, from: &str, to: &str) -> String {
-    let (masked, placeholders) = mask_protected(text);
-    let replaced = masked.replace(from, to);
-    restore_protected(&replaced, &placeholders)
+    let joined = restore_protected(&output, &placeholders);
+    unknown_words.sort();
+    unknown_words.dedup();
+    let status = if joined == text || matched_words == 0 {
+        "unchanged"
+    } else if unknown_words.is_empty() {
+        "complete"
+    } else {
+        "partial"
+    };
+    SegmentTranslation {
+        text: joined,
+        status,
+        untranslated_terms: unknown_words,
+    }
 }
 
 fn mask_protected(text: &str) -> (String, Vec<String>) {

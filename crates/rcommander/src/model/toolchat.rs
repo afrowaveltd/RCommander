@@ -1001,9 +1001,17 @@ impl Model {
     ) -> (Vec<OfferedTool>, Option<String>) {
         // The application's own read-only tools are offered before any configured server, so a
         // host question never depends on an MCP server being installed or reachable.
-        let mut offered = Self::native_offered(registry, false);
+        let base_native = Self::native_offered(registry, false);
         let servers = self.mcp_offered_tools();
-        let room_without = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
+        // An active toolkit is a selection over the *complete* eligible catalogue. Applying the
+        // ordinary offered-tool limit first would hide explicitly selected tools whose catalogue
+        // position is late; select first, then apply provider-facing limits.
+        if let Some((view, provider)) = self.active_toolkit_provider_context() {
+            let mut full_catalogue = base_native;
+            full_catalogue.extend(servers);
+            return self.filter_active_toolkit_view(full_catalogue, registry, &view, provider);
+        }
+        let room_without = MAX_OFFERED_TOOLS.saturating_sub(base_native.len());
         let past_the_limit = servers.len().saturating_sub(room_without);
         let not_ready = self
             .capability_index()
@@ -1013,43 +1021,50 @@ impl Model {
             .filter(|record| record.trust != ToolTrust::Deny)
             .filter(|record| record.readiness != rc_core::capabilities::Readiness::Ready)
             .count();
+        let mut offered = base_native;
         if past_the_limit + not_ready == 0 {
             offered.extend(servers.into_iter().take(room_without));
-            return self.apply_active_toolkit_context(offered, registry);
+            return (offered, None);
         }
         offered.extend(Self::native_offered(registry, true));
         let room = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
         offered.extend(servers.into_iter().take(room));
-        self.apply_active_toolkit_context(offered, registry)
+        (offered, None)
     }
 
-    /// Narrow the offered tools to the prepared activity toolkit and return its compact
-    /// representation. Without an active toolkit nothing changes. Only exact catalogue members
-    /// that are usable plus the discovery pair are offered; every call still goes through the
-    /// ordinary broker and policy path.
-    fn apply_active_toolkit_context(
+    fn filter_active_toolkit_view(
         &self,
         offered: Vec<OfferedTool>,
         registry: &rc_runtime::native::NativeTools,
+        view: &rc_runtime::toolkits::ToolkitView,
+        provider: rc_runtime::toolkits::ToolkitProviderContext,
     ) -> (Vec<OfferedTool>, Option<String>) {
-        let Some((view, provider)) = self.active_toolkit_provider_context() else {
-            return (offered, None);
-        };
         let allowed: std::collections::BTreeSet<String> =
-            view.available_tools.into_iter().collect();
+            view.available_tools.iter().cloned().collect();
+        let discovery = Self::native_offered(registry, true);
+        let reserved = discovery
+            .iter()
+            .filter(|tool| {
+                !offered
+                    .iter()
+                    .any(|existing| existing.offered_name == tool.offered_name)
+            })
+            .count();
+        let selected_limit = MAX_OFFERED_TOOLS.saturating_sub(reserved);
         let mut filtered: Vec<OfferedTool> = offered
             .into_iter()
             .filter(|tool| {
                 let identity = format!("{}{}{}", tool.server, SERVER_TOOL_SEPARATOR, tool.tool);
-                allowed.contains(&identity) || is_discovery_tool(&tool.tool)
+                allowed.contains(&identity) && !is_discovery_tool(&tool.tool)
             })
             .collect();
-        for discovery in Self::native_offered(registry, true) {
+        filtered.truncate(selected_limit);
+        for tool in discovery {
             if !filtered
                 .iter()
-                .any(|tool| tool.offered_name == discovery.offered_name)
+                .any(|existing| existing.offered_name == tool.offered_name)
             {
-                filtered.push(discovery);
+                filtered.push(tool);
             }
         }
         filtered.truncate(MAX_OFFERED_TOOLS);

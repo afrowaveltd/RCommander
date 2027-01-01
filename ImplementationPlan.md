@@ -17122,3 +17122,16 @@ integration review corrections (real compact provider context, accurate Use/metr
 benchmark accuracy/effects/coverage and localization/Order scope) are included. Extension points
 remain additive and reuse existing Tasks, broker, policy, Order and toolkit infrastructure.
 CORE.UX remains planned only; no release was published.
+
+#### 2027-01-01 — KIT.2 production follow-up implemented
+
+Focused follow-up to KIT.2 per [Docs/KIT2-Followup-2027-01-01.md](Docs/KIT2-Followup-2027-01-01.md):
+selection of active-toolkit members is applied to the complete eligible catalogue before
+provider-facing limits; the native Workshop workflow uses scope-bound consent and validated
+registration selection with persisted multi-workshop switching; missing-capability resolution
+reports only performed discovery work with structured honest outcomes; declarative Workshop
+verification validates expected output and reports manual review where automatic verification is
+unavailable; the bounded local lexicon handles multiple expressions, boundaries, protected spans
+and translation coverage; and the Workplace panel distinguishes disclosure/public authorization,
+validates budget input and clears stale routing/execution state with EN/CS/AR localization. No new
+milestone scope, release or CORE.UX work.
