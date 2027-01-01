@@ -59,6 +59,13 @@ declared experience setting are deferred.
   - Windows GNU cross-check (`cargo check --offline --locked --workspace --target
     x86_64-pc-windows-gnu`): exit 0 (1m58s).
 
+**Hosted CI.** First PR #110 run `53136794704` on head `270e0af7`: Windows authentication guard
+passed; Linux workspace passed format, auth guard, model/tool contracts, workspace tests and
+clippy, then hit its 50-minute job timeout during the release build step (the growing workspace
+gates measured ~52 minutes on the PR runner). A separate CI-only commit raises the Linux job
+timeout to 70 minutes and the Windows job timeout to 75 minutes without weakening any gate; the
+final green run is recorded in the merge note.
+
 **Risks / unverified.** Production remote preview transport is not implemented (validated/denied
 with recording sink only); UI verified by automated dispatcher/model tests, acceptance integration
 test and app launch smoke rather than a full manual click-through; activity/preview/planning
