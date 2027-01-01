@@ -2100,9 +2100,14 @@ fn stop_during_cleanup_and_restart_resume_completes_without_loss() {
     let service_for_hook = service.clone();
     let auth_for_hook = auth.clone();
     let hook_root = source_root.clone();
+    let hook_file_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hook_calls = hook_file_calls.clone();
     set_cleanup_hook_for_test(Some(Arc::new(move |path| {
-        if path.ends_with("a.txt") && path.starts_with(&hook_root) {
-            let _ = service_for_hook.request_stop(&auth_for_hook, id, 1_981_200_201);
+        if path.starts_with(&hook_root) && path.is_file() {
+            let call = hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if call == 2 {
+                let _ = service_for_hook.request_stop(&auth_for_hook, id, 1_981_200_201);
+            }
         }
     })));
     service.start_job(&auth, id, 1_981_200_202).unwrap();
@@ -2115,8 +2120,18 @@ fn stop_during_cleanup_and_restart_resume_completes_without_loss() {
         b"A-DATA"
     );
     assert!(
-        source_root.join("a.txt").exists(),
-        "entry not removed after stop barrier"
+        source_root.exists(),
+        "partially cleaned source tree must remain"
+    );
+    assert!(
+        !source_root.join("a.txt").exists()
+            || !source_root.join("nested").join("b.txt").exists()
+            || !source_root
+                .join("nested")
+                .join("sub")
+                .join("c.txt")
+                .exists(),
+        "at least one verified entry was removed before the stop barrier"
     );
     // Reopen the persisted profile and resume cleanup.
     let service2 = reopen_service(&dir);

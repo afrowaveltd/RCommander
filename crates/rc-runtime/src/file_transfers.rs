@@ -1854,7 +1854,10 @@ impl FileTransferService {
             if matches!(
                 item.state,
                 TransferItemState::Running | TransferItemState::Published
-            ) || item.recovery_phase != "none"
+            ) || (matches!(
+                item.state,
+                TransferItemState::Failed | TransferItemState::Queued
+            ) && item.recovery_phase != "none")
             {
                 recover_item_state(record, item, now2);
                 self.persist_item(item)?;
@@ -3248,6 +3251,7 @@ fn run_worker(
                 if items[root_index].state != TransferItemState::Published {
                     items[root_index].state = TransferItemState::Published;
                     items[root_index].published = true;
+                    items[root_index].recovery_phase = "published".into();
                     items[root_index].updated_at = now;
                     service.persist_item(&items[root_index])?;
                 }
@@ -4727,6 +4731,115 @@ fn cleanup_verified_runtime_dir(
     }
 }
 
+fn precheck_published_cleanup_dir(
+    src_dir: &Path,
+    expected: &BTreeMap<PathBuf, &FileTransferItem>,
+    allowed_dirs: &std::collections::BTreeSet<PathBuf>,
+) -> Result<(), (String, String)> {
+    let entries = std::fs::read_dir(src_dir).map_err(|error| {
+        (
+            "source_incomplete".to_string(),
+            format!(
+                "Source directory {} could not be read ({error}); source retained and destination preserved",
+                src_dir.display()
+            ),
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            (
+                "source_incomplete".to_string(),
+                format!(
+                    "Source directory {} could not be listed completely ({error}); source retained",
+                    src_dir.display()
+                ),
+            )
+        })?;
+        let path = entry.path();
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err((
+                    "source_incomplete".to_string(),
+                    format!(
+                        "Source entry {} could not be inspected ({error}); source retained",
+                        path.display()
+                    ),
+                ));
+            }
+        };
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            if !allowed_dirs.contains(&path) {
+                return Err((
+                    "source_changed".to_string(),
+                    format!(
+                        "Source tree contains untracked or newly added directory {}; preserved without deleting remaining verified entries",
+                        path.display()
+                    ),
+                ));
+            }
+            precheck_published_cleanup_dir(&path, expected, allowed_dirs)?;
+            continue;
+        }
+        let Some(item) = expected.get(&path) else {
+            return Err((
+                "source_changed".to_string(),
+                format!(
+                    "Source tree contains untracked or newly added child {}; not copied and preserved",
+                    path.display()
+                ),
+            ));
+        };
+        if item.state != TransferItemState::Succeeded {
+            return Err((
+                "source_incomplete".to_string(),
+                format!(
+                    "Source entry {} is not verified successful ({:?}); preserved",
+                    path.display(),
+                    item.state
+                ),
+            ));
+        }
+        if let Some(stored) = &item.source_snapshot
+            && let Ok(expected_snapshot) = serde_json::from_str::<PathSnapshot>(stored)
+            && snapshot_path(&path) != expected_snapshot
+        {
+            return Err((
+                "source_changed".to_string(),
+                format!(
+                    "Source entry {} changed after verification; preserved",
+                    path.display()
+                ),
+            ));
+        }
+        match std::fs::symlink_metadata(&item.target_path) {
+            Ok(_) => {}
+            Err(_) => {
+                return Err((
+                    "verification_failed".to_string(),
+                    format!(
+                        "Published counterpart {} for {} is missing; source retained",
+                        item.target_path.display(),
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        if let Err(error) = ops::verify_tree_equal(&path, &item.target_path) {
+            return Err((
+                "verification_failed".to_string(),
+                format!(
+                    "Published counterpart {} for {} did not verify ({error}); source retained",
+                    item.target_path.display(),
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn handle_directory_cleanup(
     _service: &FileTransferService,
     record: &FileTransferJobRecord,
@@ -4798,45 +4911,41 @@ fn handle_directory_cleanup(
             b"new child",
         );
     }
-    if let Some(stored) = &item.source_snapshot
-        && let Ok(expected_fingerprint) = serde_json::from_str::<String>(stored)
-    {
-        match ops::tree_fingerprint(&item.source_path) {
-            Ok(current) if current == expected_fingerprint => {}
-            Ok(_) => {
-                item.state = TransferItemState::Failed;
-                item.error_code = Some("source_changed".into());
-                item.error_message = Some(
-                    "Source tree changed (new or modified children); source retained and both copies remain.".into(),
-                );
-                item.updated_at = now;
-                return Ok(());
-            }
-            Err(error) => {
-                item.state = TransferItemState::Failed;
-                item.error_code = Some("source_incomplete".into());
-                item.error_message = Some(format!(
-                    "Source tree could not be re-read completely; source retained: {error}"
-                ));
-                item.updated_at = now;
-                return Ok(());
+    if item.state != TransferItemState::Published {
+        if let Some(stored) = &item.source_snapshot
+            && let Ok(expected_fingerprint) = serde_json::from_str::<String>(stored)
+        {
+            match ops::tree_fingerprint(&item.source_path) {
+                Ok(current) if current == expected_fingerprint => {}
+                Ok(_) => {
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("source_changed".into());
+                    item.error_message = Some(
+                        "Source tree changed (new or modified children); source retained and both copies remain.".into(),
+                    );
+                    item.updated_at = now;
+                    return Ok(());
+                }
+                Err(error) => {
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("source_incomplete".into());
+                    item.error_message = Some(format!(
+                        "Source tree could not be re-read completely; source retained: {error}"
+                    ));
+                    item.updated_at = now;
+                    return Ok(());
+                }
             }
         }
-    }
-    if let Err(error) = ops::verify_tree_equal(&item.source_path, &item.target_path) {
-        item.state = TransferItemState::Failed;
-        item.error_code = Some("verification_failed".into());
-        item.error_message = Some(format!(
-            "Destination tree did not verify; source retained: {error}"
-        ));
-        item.updated_at = now;
-        return Ok(());
-    }
-    if options.fault == Some(TransferFault::AddSourceChildAfterVerify) {
-        let _ = std::fs::write(
-            item.source_path.join(".rcux-injected-new-child"),
-            b"new child after verification",
-        );
+        if let Err(error) = ops::verify_tree_equal(&item.source_path, &item.target_path) {
+            item.state = TransferItemState::Failed;
+            item.error_code = Some("verification_failed".into());
+            item.error_message = Some(format!(
+                "Destination tree did not verify; source retained: {error}"
+            ));
+            item.updated_at = now;
+            return Ok(());
+        }
     }
     if options.fault == Some(TransferFault::FailSourceCleanup) {
         item.state = TransferItemState::Failed;
@@ -4867,6 +4976,22 @@ fn handle_directory_cleanup(
         }
     }
     allowed_dirs.insert(item.source_path.clone());
+    if item.state == TransferItemState::Published
+        && let Err((code, message)) =
+            precheck_published_cleanup_dir(&item.source_path, &expected, &allowed_dirs)
+    {
+        item.state = TransferItemState::Failed;
+        item.error_code = Some(code);
+        item.error_message = Some(message);
+        item.updated_at = now;
+        return Ok(());
+    }
+    if options.fault == Some(TransferFault::AddSourceChildAfterVerify) {
+        let _ = std::fs::write(
+            item.source_path.join(".rcux-injected-new-child"),
+            b"new child after verification",
+        );
+    }
     let mut report = RuntimeCleanupReport::default();
     let mut nested_injected = false;
     match cleanup_verified_runtime_dir(
