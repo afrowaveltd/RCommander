@@ -1,15 +1,15 @@
-//! The background transfer manager window.
+//! The background transfer manager window (CORE.UX.2 durable queue).
 //!
-//! Every copy, move or delete started in the background appears here with its
-//! own progress row and its own cancel button, which is what makes a queue of
-//! long transfers manageable.
+//! Running, paused, stopped and partial jobs are listed with their state, progress and grouped
+//! exceptions. Completed results stay available for review until dismissed. All actions go
+//! through the durable queue service; the window never touches the filesystem itself.
 
 use crate::model::Model;
 use crate::theme::Palette;
 use egui::{Context, RichText};
+use rc_runtime::file_transfers::{TransferBulkAction, TransferItemState, TransferJobState};
 
-/// One row of the manager, snapshotted so the model is not borrowed while the
-/// window draws.
+/// One row of the manager, snapshotted so the model is not borrowed while the window draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferRow {
     pub id: u64,
@@ -17,11 +17,13 @@ pub struct TransferRow {
     pub fraction: f32,
     pub current_file: String,
     pub files_done: u64,
+    pub state_label: String,
 }
 
-/// Snapshot the running jobs for display.
+/// Snapshot the active/attention jobs for display. Completed jobs are shown separately as
+/// reviewable history in the window; the legacy row snapshot keeps completed simple jobs out.
 pub fn rows(model: &Model) -> Vec<TransferRow> {
-    model
+    let mut rows: Vec<TransferRow> = model
         .transfers
         .iter()
         .map(|handle| TransferRow {
@@ -30,22 +32,279 @@ pub fn rows(model: &Model) -> Vec<TransferRow> {
             fraction: handle.progress.fraction(),
             current_file: handle.progress.current_file.clone(),
             files_done: handle.progress.files_done,
+            state_label: "transfer.state.running".to_string(),
         })
-        .collect()
+        .collect();
+    for job in &model.file_transfer_jobs {
+        if job.record.state == TransferJobState::Completed {
+            continue;
+        }
+        let fraction = job.fraction();
+        rows.push(TransferRow {
+            id: job.record.id,
+            kind: job.record.kind.label_key().to_string(),
+            fraction,
+            current_file: job.current_file(),
+            files_done: job.succeeded_items + job.skipped_items + job.failed_items,
+            state_label: job.record.state.label_key().to_string(),
+        });
+    }
+    rows
+}
+
+#[derive(Default)]
+struct Actions {
+    cancel: Option<u64>,
+    cancel_all: bool,
+    pause: Option<u64>,
+    resume: Option<u64>,
+    stop: Option<u64>,
+    dismiss: Option<u64>,
+    priority: Option<(u64, u8)>,
+    rate: Option<(u64, Option<u64>)>,
+    bulk: Option<(u64, TransferBulkAction)>,
+}
+
+fn actions_for(
+    ui: &mut egui::Ui,
+    model: &Model,
+    job_id: u64,
+    state: TransferJobState,
+    actions: &mut Actions,
+) {
+    if matches!(state, TransferJobState::Queued | TransferJobState::Running) {
+        if ui.small_button(model.t("transfer.control.pause")).clicked() {
+            actions.pause = Some(job_id);
+        }
+        if ui.small_button(model.t("transfer.control.stop")).clicked() {
+            actions.stop = Some(job_id);
+        }
+    } else if matches!(state, TransferJobState::Stopping) {
+        ui.label(RichText::new(model.t("transfer.state.stopping")).small());
+    } else if matches!(
+        state,
+        TransferJobState::Paused | TransferJobState::Partial | TransferJobState::Stopped
+    ) {
+        if ui
+            .small_button(model.t("transfer.control.resume"))
+            .clicked()
+        {
+            actions.resume = Some(job_id);
+        }
+        if ui.small_button(model.t("transfer.control.stop")).clicked() {
+            actions.stop = Some(job_id);
+        }
+        if ui
+            .small_button(model.t("transfer.control.dismiss"))
+            .clicked()
+        {
+            actions.dismiss = Some(job_id);
+        }
+    } else if state.is_terminal()
+        && ui
+            .small_button(model.t("transfer.control.dismiss"))
+            .clicked()
+    {
+        actions.dismiss = Some(job_id);
+    }
+}
+
+fn job_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    job: &rc_runtime::file_transfers::FileTransferJob,
+    palette: &Palette,
+) {
+    ui.label(
+        RichText::new(format!(
+            "#{} {} — {}",
+            job.record.id,
+            model.t(job.record.kind.label_key()),
+            model.t(job.record.state.label_key())
+        ))
+        .strong(),
+    );
+    ui.label(format!(
+        "{} {} / {} · {} {} · {} {}",
+        model.t("transfer.count.bytes"),
+        rc_core::format::format_size_bytes(job.bytes_done),
+        rc_core::format::format_size_bytes(job.record.total_bytes),
+        model.t("transfer.count.succeeded"),
+        job.succeeded_items,
+        model.t("transfer.count.failed"),
+        job.failed_items
+    ));
+    if let Some(reason) = &job.record.reason {
+        let text = if let Some(key) = transfer_reason_key(reason) {
+            model.t(key).to_string()
+        } else {
+            reason.clone()
+        };
+        ui.label(RichText::new(text).small().color(palette.hidden));
+    }
+}
+
+fn transfer_reason_key(reason: &str) -> Option<&'static str> {
+    match reason {
+        "paused" => Some("transfer.reason.paused"),
+        "interrupted" => Some("transfer.reason.interrupted"),
+        "stopped" => Some("transfer.reason.stopped"),
+        "partial" => Some("transfer.reason.partial"),
+        "stop_on_error" => Some("transfer.reason.stop_on_error"),
+        "destination_lost" => Some("transfer.reason.destination_lost"),
+        "destination_changed" => Some("transfer.reason.destination_changed"),
+        "insufficient_space" => Some("transfer.reason.insufficient_space"),
+        "media_error" => Some("transfer.reason.media_error"),
+        "bulk_action_review" => Some("transfer.reason.bulk_action_review"),
+        _ => None,
+    }
+}
+
+fn error_label(model: &Model, code: &str, message: &str) -> String {
+    let key = format!("transfer.error.{code}");
+    let localized = model.t(&key);
+    if localized == key {
+        if message.is_empty() {
+            code.to_string()
+        } else {
+            format!("{code}: {message}")
+        }
+    } else if message.is_empty() {
+        localized
+    } else {
+        format!("{localized}: {message}")
+    }
+}
+
+fn exception_panel(
+    ui: &mut egui::Ui,
+    model: &Model,
+    job: &rc_runtime::file_transfers::FileTransferJob,
+    palette: &Palette,
+    actions: &mut Actions,
+) {
+    let groups = job.grouped_exceptions();
+    if groups.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(RichText::new(model.t("transfer.exceptions.title")).strong());
+    let mut has_file_failure = false;
+    let mut has_replace_approval = false;
+    for item in job
+        .items
+        .iter()
+        .filter(|item| item.state == TransferItemState::Failed)
+    {
+        if item.kind == "file" || item.kind == "symlink" {
+            has_file_failure = true;
+        }
+        if matches!(
+            item.error_code.as_deref(),
+            Some("target_changed") | Some("collision_changed")
+        ) || item.collision_decision.as_deref() == Some("replace")
+        {
+            has_replace_approval = true;
+        }
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(("transfer_exceptions", job.record.id))
+        .max_height(180.0)
+        .show(ui, |ui| {
+            for group in &groups {
+                ui.label(
+                    RichText::new(format!(
+                        "{} — {} ({})",
+                        error_label(model, &group.error_code, ""),
+                        model.t("transfer.exceptions.affected"),
+                        group.items.len()
+                    ))
+                    .strong(),
+                );
+                for item in group.items.iter().take(60) {
+                    let mut taken = format!(
+                        "{} · {}: {} · {} {}",
+                        item.source_path.display(),
+                        model.t("transfer.exceptions.attempts"),
+                        item.attempts,
+                        model.t("transfer.exceptions.taken"),
+                        if item.source_removed {
+                            model.t("transfer.exceptions.source_removed")
+                        } else if item.published {
+                            model.t("transfer.exceptions.published")
+                        } else {
+                            model.t("transfer.exceptions.not_published")
+                        }
+                    );
+                    if item.stage_path.is_some() || item.backup_path.is_some() {
+                        taken
+                            .push_str(&format!(" · {}", model.t("transfer.exceptions.temp_owned")));
+                    }
+                    ui.label(RichText::new(taken).small());
+                    if let Some(message) = &item.error_message {
+                        ui.label(
+                            RichText::new(error_label(
+                                model,
+                                item.error_code.as_deref().unwrap_or("failed"),
+                                message,
+                            ))
+                            .small()
+                            .color(palette.warning),
+                        );
+                    }
+                }
+                if group.items.len() > 60 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            model.t("transfer.exceptions.more"),
+                            group.items.len() - 60
+                        ))
+                        .small(),
+                    );
+                }
+            }
+        });
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(model.t("transfer.bulk.retry"))
+            .on_hover_text(model.t("transfer.bulk.retry_hint"))
+            .clicked()
+        {
+            actions.bulk = Some((job.record.id, TransferBulkAction::RetryFailed));
+        }
+        if ui.button(model.t("transfer.bulk.skip")).clicked() {
+            actions.bulk = Some((job.record.id, TransferBulkAction::SkipFailed));
+        }
+        if has_file_failure && ui.button(model.t("transfer.bulk.rename")).clicked() {
+            actions.bulk = Some((job.record.id, TransferBulkAction::RenameFailed));
+        }
+        if has_replace_approval && ui.button(model.t("transfer.bulk.approve")).clicked() {
+            actions.bulk = Some((job.record.id, TransferBulkAction::ApproveReplacements));
+        }
+    });
 }
 
 /// Draw the transfer manager; returns true when the window should close.
 pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
-    let snapshot = rows(model);
+    let rows_snapshot = rows(model);
+    let jobs_snapshot = model.file_transfer_jobs.clone();
     let mut open = true;
-    let mut cancel: Option<u64> = None;
-    let mut cancel_all = false;
+    let mut actions = Actions::default();
     egui::Window::new(model.t("dialog.copy.background"))
         .open(&mut open)
         .resizable(true)
-        .default_size([620.0, 320.0])
+        .default_size([760.0, 480.0])
         .show(ctx, |ui| {
-            if snapshot.is_empty() {
+            let active_jobs: Vec<_> = jobs_snapshot
+                .iter()
+                .filter(|job| job.record.state != TransferJobState::Completed)
+                .collect();
+            let completed_jobs: Vec<_> = jobs_snapshot
+                .iter()
+                .filter(|job| job.record.state == TransferJobState::Completed)
+                .collect();
+            if rows_snapshot.is_empty() && jobs_snapshot.is_empty() {
                 ui.label(RichText::new(model.t("panel.empty")).color(palette.hidden));
                 ui.label(
                     RichText::new(model.t("status.ready"))
@@ -55,16 +314,103 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.label(model.t("dialog.copy.background"));
+                ui.label(RichText::new(model.t("dialog.copy.background")).strong());
                 if ui.small_button(model.t("dialog.cancel")).clicked() {
-                    cancel_all = true;
+                    actions.cancel_all = true;
                 }
             });
             ui.separator();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for row in &snapshot {
+                    if !active_jobs.is_empty() {
+                        for job in &active_jobs {
+                            let fraction = job.fraction();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::ProgressBar::new(fraction)
+                                        .desired_width(160.0)
+                                        .text(format!("{}%", (fraction * 100.0).round() as u32)),
+                                );
+                                job_detail(ui, model, job, palette);
+                            });
+                            let mut priority = job.record.options.priority;
+                            ui.horizontal_wrapped(|ui| {
+                                actions_for(
+                                    ui,
+                                    model,
+                                    job.record.id,
+                                    job.record.state,
+                                    &mut actions,
+                                );
+                                ui.label(model.t("dialog.copy.priority"));
+                                if ui
+                                    .add(egui::DragValue::new(&mut priority).range(0..=9))
+                                    .changed()
+                                {
+                                    actions.priority = Some((job.record.id, priority));
+                                }
+                                ui.label(model.t("dialog.copy.rate_limit"));
+                                let current_limit = job.record.options.rate_limit_bytes_per_sec;
+                                for (label_mib, value) in [
+                                    (model.t("transfer.rate.unlimited"), None),
+                                    ("1".to_string(), Some(1024 * 1024)),
+                                    ("8".to_string(), Some(8 * 1024 * 1024)),
+                                    ("32".to_string(), Some(32 * 1024 * 1024)),
+                                ] {
+                                    let selected = current_limit == value;
+                                    if ui.selectable_label(selected, label_mib).clicked()
+                                        && !selected
+                                    {
+                                        actions.rate = Some((job.record.id, value));
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {} · {}: {} · {}",
+                                    model.t("transfer.field.stop_on_error"),
+                                    if job.record.options.stop_on_error {
+                                        model.t("transfer.yes")
+                                    } else {
+                                        model.t("transfer.no")
+                                    },
+                                    model.t("dialog.copy.verify"),
+                                    if job.record.options.verify {
+                                        model.t("transfer.yes")
+                                    } else {
+                                        model.t("transfer.no")
+                                    },
+                                    model.t("dialog.copy.options"),
+                                ))
+                                .small()
+                                .color(palette.hidden),
+                            );
+                            exception_panel(ui, model, job, palette, &mut actions);
+                            ui.separator();
+                        }
+                    }
+                    if !completed_jobs.is_empty() {
+                        ui.label(RichText::new(model.t("transfer.history.title")).strong());
+                        for job in &completed_jobs {
+                            ui.horizontal_wrapped(|ui| {
+                                job_detail(ui, model, job, palette);
+                                actions_for(
+                                    ui,
+                                    model,
+                                    job.record.id,
+                                    job.record.state,
+                                    &mut actions,
+                                );
+                            });
+                            ui.separator();
+                        }
+                    }
+                    // Legacy OpHandle rows (background delete) not represented as durable jobs.
+                    for row in rows_snapshot
+                        .iter()
+                        .filter(|row| !jobs_snapshot.iter().any(|job| job.record.id == row.id))
+                    {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::ProgressBar::new(row.fraction)
@@ -79,17 +425,38 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                             );
                             ui.label(RichText::new(format!("{} file(s)", row.files_done)).small());
                             if ui.small_button("×").clicked() {
-                                cancel = Some(row.id);
+                                actions.cancel = Some(row.id);
                             }
                         });
                     }
                 });
         });
-    if cancel_all {
+    if actions.cancel_all {
         model.cancel_transfers();
     }
-    if let Some(id) = cancel {
+    if let Some(id) = actions.cancel {
         model.cancel_transfer(id);
+    }
+    if let Some(id) = actions.pause {
+        model.transfer_pause(id);
+    }
+    if let Some(id) = actions.resume {
+        model.transfer_resume(id);
+    }
+    if let Some(id) = actions.stop {
+        model.transfer_request_stop(id);
+    }
+    if let Some(id) = actions.dismiss {
+        model.transfer_dismiss(id);
+    }
+    if let Some((id, priority)) = actions.priority {
+        model.transfer_set_priority(id, priority);
+    }
+    if let Some((id, limit)) = actions.rate {
+        model.transfer_set_rate_limit(id, limit);
+    }
+    if let Some((id, action)) = actions.bulk {
+        model.transfer_bulk_action(id, action);
     }
     !open
 }
@@ -138,14 +505,16 @@ mod tests {
         assert_eq!(snapshot[0].id, 1);
         assert!(!snapshot[0].kind.is_empty());
         assert!((0.0..=1.0).contains(&snapshot[0].fraction));
-        // Let it finish so the temporary directories can be dropped.
         let mut guard = 0;
         while model.poll_transfers() {
             guard += 1;
             assert!(guard < 3000);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!(rows(&model).is_empty(), "finished jobs leave the manager");
+        assert!(
+            rows(&model).is_empty(),
+            "finished jobs leave the active manager list"
+        );
     }
 
     #[test]

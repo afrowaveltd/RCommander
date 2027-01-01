@@ -1467,23 +1467,42 @@ fn transfer(ui: &mut egui::Ui, model: &mut Model, state: &mut TransferDialogStat
     ui.checkbox(&mut state.background, model.t("dialog.copy.background"));
     ui.checkbox(&mut state.verify, model.t("dialog.copy.verify"));
     ui.checkbox(&mut state.preserve_times, model.t("dialog.copy.options"));
+    ui.checkbox(
+        &mut state.stop_on_error,
+        model.t("dialog.copy.stop_on_error"),
+    );
     ui.horizontal(|ui| {
+        ui.label(model.t("dialog.copy.priority"));
+        ui.add(egui::DragValue::new(&mut state.priority).range(0..=9));
+    });
+    ui.horizontal(|ui| {
+        ui.label(model.t("dialog.copy.rate_limit"));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.rate_limit_mib)
+                .desired_width(80.0)
+                .hint_text(model.t("dialog.copy.rate_limit_hint")),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
         ui.label(model.t("dialog.copy.overwrite_all"));
-        ui.radio_value(
-            &mut state.overwrite,
-            rc_core::ops::OverwriteMode::Overwrite,
-            "overwrite",
-        );
-        ui.radio_value(
-            &mut state.overwrite,
-            rc_core::ops::OverwriteMode::Skip,
-            "skip",
-        );
-        ui.radio_value(
-            &mut state.overwrite,
-            rc_core::ops::OverwriteMode::Rename,
-            "rename",
-        );
+        for (mode, key) in [
+            (rc_core::ops::OverwriteMode::Fail, "dialog.copy.mode_fail"),
+            (
+                rc_core::ops::OverwriteMode::Overwrite,
+                "dialog.copy.mode_overwrite",
+            ),
+            (rc_core::ops::OverwriteMode::Skip, "dialog.copy.mode_skip"),
+            (
+                rc_core::ops::OverwriteMode::Rename,
+                "dialog.copy.mode_rename",
+            ),
+            (
+                rc_core::ops::OverwriteMode::Append,
+                "dialog.copy.mode_append",
+            ),
+        ] {
+            ui.radio_value(&mut state.overwrite, mode, model.t(key));
+        }
     });
     let (ok, cancel) = buttons(ui, model);
     if cancel {
@@ -1496,11 +1515,10 @@ fn transfer(ui: &mut egui::Ui, model: &mut Model, state: &mut TransferDialogStat
         }
         let state = state.clone();
         if state.background {
-            // Run in the background queue; the status bar reports progress and
-            // the panels stay usable while the data is transferred.
             model.start_transfer(&state);
         } else {
-            let _ = model.run_transfer(&state);
+            // The foreground choice also runs off the UI thread and opens the progress manager.
+            model.start_transfer_foreground(&state);
         }
         return DialogAction::Close;
     }

@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 19;
+pub const SESSION_SCHEMA_VERSION: u32 = 20;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1827,6 +1827,59 @@ CREATE TABLE IF NOT EXISTS agent_planning_records (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_planning_profile
     ON agent_planning_records(profile_id, updated_at DESC);
+"#,
+    },
+    Migration {
+        version: 20,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS file_transfer_jobs (
+    id INTEGER PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_principal TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    destination_identity TEXT NOT NULL,
+    state TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_file_transfer_jobs_profile
+    ON file_transfer_jobs(profile_id, state, priority DESC, created_at ASC);
+CREATE TABLE IF NOT EXISTS file_transfer_items (
+    job_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    source_path TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    source_root TEXT,
+    item_kind TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    error_message TEXT,
+    stage_path TEXT,
+    backup_path TEXT,
+    published INTEGER NOT NULL DEFAULT 0,
+    source_removed INTEGER NOT NULL DEFAULT 0,
+    collision_decision TEXT,
+    source_snapshot TEXT,
+    target_snapshot TEXT,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(job_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_file_transfer_items_job
+    ON file_transfer_items(job_id, state, seq);
 "#,
     },
 ];

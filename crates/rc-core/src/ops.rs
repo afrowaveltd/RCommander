@@ -129,6 +129,8 @@ pub enum TransferFault {
     MediaError,
     /// Simulate a disappeared destination during the next write.
     DestinationLost,
+    /// Simulate a directory enumeration failure while planning a nested directory.
+    DirectoryReadError,
 }
 
 /// Options shared by copy and move.
@@ -1970,8 +1972,9 @@ mod coreux2_tests {
     #[cfg(unix)]
     fn lock_for_read(path: &Path) -> fs::File {
         use std::os::unix::fs::PermissionsExt;
+        let handle = fs::File::open(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-        fs::File::open(path).unwrap()
+        handle
     }
 
     #[cfg(windows)]

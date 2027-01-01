@@ -1,0 +1,574 @@
+//! CORE.UX.2 — model integration for the durable copy/move queue.
+
+use super::dialogs::TransferDialogState;
+use super::{CommandOutcome, Model};
+use crate::ops_runner::OpResult;
+use rc_core::ops::OverwriteMode;
+use rc_runtime::capability_routing::RoutingAuthorization;
+use rc_runtime::file_transfers::{
+    FileTransferJob, FileTransferService, TransferBulkAction, TransferError, TransferJobOptions,
+    TransferJobState, TransferKind, TransferRequest,
+};
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+impl Model {
+    pub(crate) fn initialize_file_transfers(&mut self) {
+        let Some(store) = self.durable_task_store.clone() else {
+            return;
+        };
+        let profile_id = rc_runtime::session_store::profile_identity(&self.config_dir());
+        let service =
+            FileTransferService::new(store, profile_id, Some(self.config_dir().join("orders")));
+        let now = now_unix();
+        let _ = service.reconcile_startup(now);
+        self.file_transfer_service = Some(service);
+        self.refresh_file_transfer_jobs(true);
+        // Existing terminal history from previous runs is not re-announced on boot.
+        for job in &self.file_transfer_jobs {
+            if job.record.state.is_terminal() {
+                self.reported_transfer_jobs.insert(job.record.id);
+            }
+        }
+    }
+
+    fn transfer_owner(&self) -> RoutingAuthorization {
+        RoutingAuthorization::owner()
+    }
+
+    pub fn transfer_service(&self) -> Option<FileTransferService> {
+        self.file_transfer_service.clone()
+    }
+
+    pub fn file_transfer_job(&self, id: u64) -> Option<&FileTransferJob> {
+        self.file_transfer_jobs
+            .iter()
+            .find(|job| job.record.id == id)
+    }
+
+    pub(crate) fn refresh_file_transfer_jobs(&mut self, force: bool) {
+        if !force
+            && self
+                .last_transfer_poll
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(120))
+        {
+            return;
+        }
+        self.last_transfer_poll = Some(std::time::Instant::now());
+        let Some(service) = self.file_transfer_service.clone() else {
+            return;
+        };
+        let owner = self.transfer_owner();
+        if let Ok(mut jobs) = service.list_jobs(&owner) {
+            if let Some(max_id) = jobs.iter().map(|job| job.record.id).max() {
+                self.next_job_id = self.next_job_id.max(max_id + 1);
+            }
+            jobs.retain(|job| !self.dismissed_transfer_jobs.contains(&job.record.id));
+            self.file_transfer_jobs = jobs;
+        }
+    }
+
+    fn transfer_options_from_state(
+        &self,
+        state: &TransferDialogState,
+    ) -> Result<TransferJobOptions, String> {
+        let rate_limit_bytes_per_sec = state.rate_limit_bytes_per_sec()?;
+        Ok(TransferJobOptions {
+            overwrite: if state.ask_overwrite {
+                OverwriteMode::Fail
+            } else {
+                state.overwrite
+            },
+            preserve_times: state.preserve_times,
+            preserve_permissions: self.settings.copy.preserve_permissions,
+            keep_symlinks: self.settings.copy.keep_symlinks,
+            verify: state.verify,
+            stop_on_error: state.stop_on_error,
+            priority: state.priority.min(9),
+            max_attempts: rc_runtime::file_transfers::DEFAULT_MAX_ATTEMPTS,
+            retry_backoff_ms: rc_runtime::file_transfers::DEFAULT_RETRY_BACKOFF_MS,
+            rate_limit_bytes_per_sec,
+            buffer_size: self.settings.copy.buffer_size,
+            order_id: None,
+            assignment_revision: None,
+            fault: None,
+            force_cross_device: false,
+        })
+    }
+
+    fn transfer_request_from_state(
+        &self,
+        state: &TransferDialogState,
+    ) -> Result<TransferRequest, String> {
+        let options = self.transfer_options_from_state(state)?;
+        Ok(TransferRequest {
+            kind: Some(if state.move_it {
+                TransferKind::Move
+            } else {
+                TransferKind::Copy
+            }),
+            sources: state.sources.iter().map(std::path::PathBuf::from).collect(),
+            destination: std::path::PathBuf::from(state.destination.trim()),
+            options,
+        })
+    }
+
+    fn report_transfer_job_terminal(&mut self, job: &FileTransferJob) {
+        match job.record.state {
+            TransferJobState::Completed => {
+                let text = format!(
+                    "{} ({})",
+                    self.t("status.done"),
+                    rc_core::format::format_size_bytes(job.bytes_done.max(job.record.total_bytes))
+                );
+                self.report(text);
+            }
+            TransferJobState::Stopped => {
+                self.report(self.t("status.cancelled"));
+            }
+            TransferJobState::Partial | TransferJobState::Failed => {
+                let groups = job.grouped_exceptions();
+                let message = if let Some(first) = groups.first() {
+                    format!(
+                        "{}: {} ({} item(s))",
+                        first.message,
+                        first
+                            .items
+                            .first()
+                            .map(|item| item.source_path.display().to_string())
+                            .unwrap_or_default(),
+                        first.items.len()
+                    )
+                } else {
+                    job.record
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "transfer failed".to_string())
+                };
+                self.report_error(message);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_transfer_refresh(&mut self, force: bool) -> bool {
+        self.refresh_file_transfer_jobs(force);
+        let mut refresh_panels = false;
+        let terminal: Vec<FileTransferJob> = self
+            .file_transfer_jobs
+            .iter()
+            .filter(|job| {
+                job.record.state.is_terminal()
+                    && !self.reported_transfer_jobs.contains(&job.record.id)
+            })
+            .cloned()
+            .collect();
+        for job in terminal {
+            self.reported_transfer_jobs.insert(job.record.id);
+            self.report_transfer_job_terminal(&job);
+            refresh_panels = true;
+        }
+        if refresh_panels && self.settings.behavior.refresh_after_operation {
+            self.refresh_all();
+        }
+        self.has_active_transfers()
+    }
+
+    fn start_transfer_impl(
+        &mut self,
+        state: &TransferDialogState,
+        foreground: bool,
+    ) -> Option<u64> {
+        if state.validate().is_err() {
+            return None;
+        }
+        let Some(service) = self.file_transfer_service.clone() else {
+            self.report_error(self.t("transfer.storage_unavailable"));
+            return None;
+        };
+        let request = match self.transfer_request_from_state(state) {
+            Ok(request) => request,
+            Err(message) => {
+                self.report_error(message);
+                return None;
+            }
+        };
+        let owner = self.transfer_owner();
+        let now = now_unix();
+        let job = match service.create_job(&owner, request, now) {
+            Ok(job) => job,
+            Err(error) => {
+                self.report_error(error.to_string());
+                return None;
+            }
+        };
+        let id = job.record.id;
+        self.next_job_id = self.next_job_id.max(id + 1);
+        self.file_transfer_jobs.push(job.clone());
+        self.reported_transfer_jobs.remove(&id);
+        self.dismissed_transfer_jobs.remove(&id);
+        if job.record.state == TransferJobState::Failed {
+            self.reported_transfer_jobs.insert(id);
+            self.report_transfer_job_terminal(&job);
+            self.close_dialogs();
+            return Some(id);
+        }
+        if let Err(error) = service.start_job(&owner, id, now) {
+            self.report_error(error.to_string());
+            self.reported_transfer_jobs.insert(id);
+            self.refresh_file_transfer_jobs(true);
+            self.close_dialogs();
+            return Some(id);
+        }
+        self.close_dialogs();
+        self.report(self.tf("status.copying", &[("count", "0"), ("total", "0")]));
+        if foreground {
+            // Foreground still runs off the UI thread; it opens the detailed progress manager
+            // immediately so the user sees the operation they asked to run now.
+            self.show_transfer_manager = true;
+        }
+        self.refresh_file_transfer_jobs(true);
+        Some(id)
+    }
+
+    /// Start a copy/move on a worker thread (background queue).
+    pub fn start_transfer(&mut self, state: &TransferDialogState) -> Option<u64> {
+        self.start_transfer_impl(state, false)
+    }
+
+    /// Foreground choice also runs on a worker thread (never on the GUI thread) and shows the
+    /// progress manager immediately.
+    pub fn start_transfer_foreground(&mut self, state: &TransferDialogState) -> Option<u64> {
+        self.start_transfer_impl(state, true)
+    }
+
+    /// Shared synchronous path for CLI/MCP/test callers. It plans/executes through the same
+    /// durable queue and waits for the worker to reach an observed outcome.
+    pub(crate) fn run_transfer_durable(&mut self, state: &TransferDialogState) -> CommandOutcome {
+        if state.validate().is_err() {
+            return CommandOutcome::Failed("invalid transfer".to_string());
+        }
+        let Some(service) = self.file_transfer_service.clone() else {
+            let message = self.t("transfer.storage_unavailable");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        };
+        let request = match self.transfer_request_from_state(state) {
+            Ok(request) => request,
+            Err(message) => {
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let owner = self.transfer_owner();
+        let now = now_unix();
+        let job = match service.create_job(&owner, request, now) {
+            Ok(job) => job,
+            Err(error) => {
+                let message = error.to_string();
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let id = job.record.id;
+        self.next_job_id = self.next_job_id.max(id + 1);
+        if !job.record.state.is_terminal() {
+            match service.start_job(&owner, id, now) {
+                Ok(_) => {}
+                Err(error) => {
+                    let message = error.to_string();
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        }
+        let finished = service.wait_for_job(id).unwrap_or(job);
+        self.reported_transfer_jobs.insert(id);
+        self.refresh_file_transfer_jobs(true);
+        self.close_dialogs();
+        if self.settings.behavior.refresh_after_operation {
+            self.refresh_all();
+        }
+        match finished.record.state {
+            TransferJobState::Completed => {
+                let text = format!(
+                    "{} ({})",
+                    self.t("status.done"),
+                    rc_core::format::format_size_bytes(
+                        finished.bytes_done.max(finished.record.total_bytes)
+                    )
+                );
+                self.report(text);
+                CommandOutcome::Ok
+            }
+            TransferJobState::Stopped => {
+                let message = self.t("status.cancelled");
+                self.report(message.clone());
+                CommandOutcome::Failed(message)
+            }
+            TransferJobState::Partial | TransferJobState::Failed => {
+                let groups = finished.grouped_exceptions();
+                let message = if let Some(first) = groups.first() {
+                    format!(
+                        "{}: {} ({} item(s))",
+                        first.message,
+                        first
+                            .items
+                            .first()
+                            .map(|item| item.source_path.display().to_string())
+                            .unwrap_or_default(),
+                        first.items.len()
+                    )
+                } else {
+                    finished
+                        .record
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "transfer failed".to_string())
+                };
+                self.report_error(message.clone());
+                CommandOutcome::Failed(message)
+            }
+            _ => CommandOutcome::None,
+        }
+    }
+
+    /// Advance delete handles and durable file-transfer snapshots. Returns true while at least
+    /// one operation is active (queued, running or stopping).
+    pub fn poll_transfers(&mut self) -> bool {
+        let mut finished: Vec<OpResult> = Vec::new();
+        for handle in self.transfers.iter_mut() {
+            if !handle.poll() {
+                finished.push(handle.result.clone().unwrap_or(OpResult::Cancelled));
+            }
+        }
+        self.transfers.retain(|handle| !handle.is_finished());
+        let mut refresh = false;
+        for result in finished {
+            match result {
+                OpResult::Finished { files, bytes } => {
+                    let text = format!(
+                        "{} ({})",
+                        self.t("status.done"),
+                        rc_core::format::format_size_bytes(bytes)
+                    );
+                    self.report(text);
+                    let _ = files;
+                    refresh = true;
+                }
+                OpResult::Cancelled => {
+                    self.report(self.t("status.cancelled"));
+                    refresh = true;
+                }
+                OpResult::Failed(message) => self.report_error(message),
+            }
+        }
+        if refresh && self.settings.behavior.refresh_after_operation {
+            self.refresh_all();
+        }
+        self.finish_transfer_refresh(false)
+    }
+
+    pub fn has_active_file_transfers(&self) -> bool {
+        self.file_transfer_jobs.iter().any(|job| {
+            matches!(
+                job.record.state,
+                TransferJobState::Queued | TransferJobState::Running | TransferJobState::Stopping
+            )
+        })
+    }
+
+    pub fn has_active_transfers(&self) -> bool {
+        !self.transfers.is_empty() || self.has_active_file_transfers()
+    }
+
+    /// Cancel one operation by its job id. A denied or stale request does not signal a worker.
+    pub fn cancel_transfer(&mut self, id: u64) -> bool {
+        if let Some(handle) = self.transfers.iter().find(|handle| handle.id == id) {
+            handle.cancel();
+            return true;
+        }
+        let Some(service) = self.file_transfer_service.clone() else {
+            return false;
+        };
+        let owner = self.transfer_owner();
+        match service.request_stop(&owner, id, now_unix()) {
+            Ok(()) => {
+                self.refresh_file_transfer_jobs(true);
+                true
+            }
+            Err(error) => {
+                self.report_error(error.to_string());
+                false
+            }
+        }
+    }
+
+    /// Cancel every active operation.
+    pub fn cancel_transfers(&mut self) {
+        for handle in self.transfers.iter() {
+            handle.cancel();
+        }
+        let Some(service) = self.file_transfer_service.clone() else {
+            return;
+        };
+        let owner = self.transfer_owner();
+        let ids: Vec<u64> = self
+            .file_transfer_jobs
+            .iter()
+            .filter(|job| {
+                matches!(
+                    job.record.state,
+                    TransferJobState::Queued | TransferJobState::Running | TransferJobState::Paused
+                )
+            })
+            .map(|job| job.record.id)
+            .collect();
+        for id in ids {
+            let _ = service.request_stop(&owner, id, now_unix());
+        }
+        self.refresh_file_transfer_jobs(true);
+    }
+
+    /// Aggregate progress of active jobs: (fraction 0..1, current file).
+    pub fn transfer_progress(&self) -> Option<(f32, String)> {
+        let mut fractions = Vec::new();
+        if let Some(service) = &self.file_transfer_service {
+            for job in &self.file_transfer_jobs {
+                if matches!(
+                    job.record.state,
+                    TransferJobState::Queued
+                        | TransferJobState::Running
+                        | TransferJobState::Stopping
+                ) {
+                    if let Some((fraction, current)) = service.live_progress(job.record.id) {
+                        fractions.push((fraction, current));
+                    } else {
+                        fractions.push((job.fraction(), job.current_file()));
+                    }
+                }
+            }
+        }
+        for handle in &self.transfers {
+            fractions.push((
+                handle.progress.fraction(),
+                handle.progress.current_file.clone(),
+            ));
+        }
+        if fractions.is_empty() {
+            return None;
+        }
+        let total: f32 = fractions.iter().map(|(fraction, _)| *fraction).sum();
+        let fraction = total / fractions.len() as f32;
+        let current = fractions
+            .iter()
+            .find_map(|(_, current)| (!current.is_empty()).then(|| current.clone()))
+            .unwrap_or_default();
+        Some((fraction, current))
+    }
+
+    /// True while any operation is actively queued, running or stopping.
+    pub fn is_busy(&self) -> bool {
+        self.has_active_transfers()
+    }
+
+    pub fn transfer_pause(&mut self, id: u64) -> bool {
+        self.transfer_control(id, |service, owner, now| service.pause_job(owner, id, now))
+    }
+
+    pub fn transfer_resume(&mut self, id: u64) -> bool {
+        self.transfer_control(id, |service, owner, now| {
+            service.resume_job(owner, id, now).map(|_| ())
+        })
+    }
+
+    pub fn transfer_request_stop(&mut self, id: u64) -> bool {
+        self.cancel_transfer(id)
+    }
+
+    fn transfer_control(
+        &mut self,
+        _id: u64,
+        action: impl FnOnce(
+            &FileTransferService,
+            &RoutingAuthorization,
+            i64,
+        ) -> Result<(), TransferError>,
+    ) -> bool {
+        let Some(service) = self.file_transfer_service.clone() else {
+            return false;
+        };
+        let owner = self.transfer_owner();
+        match action(&service, &owner, now_unix()) {
+            Ok(()) => {
+                self.refresh_file_transfer_jobs(true);
+                true
+            }
+            Err(error) => {
+                self.report_error(error.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn transfer_set_priority(&mut self, id: u64, priority: u8) -> bool {
+        self.transfer_control(id, |service, owner, now| {
+            service.set_priority(owner, id, priority, now)
+        })
+    }
+
+    pub fn transfer_set_rate_limit(
+        &mut self,
+        id: u64,
+        rate_limit_bytes_per_sec: Option<u64>,
+    ) -> bool {
+        self.transfer_control(id, |service, owner, now| {
+            service.set_rate_limit(owner, id, rate_limit_bytes_per_sec, now)
+        })
+    }
+
+    /// Apply a reviewed bulk action to a job's grouped exceptions and resume processing.
+    pub fn transfer_bulk_action(&mut self, id: u64, action: TransferBulkAction) -> bool {
+        let Some(service) = self.file_transfer_service.clone() else {
+            return false;
+        };
+        let owner = self.transfer_owner();
+        let now = now_unix();
+        match service.bulk_action(&owner, id, action, now) {
+            Ok(job) => {
+                if matches!(
+                    job.record.state,
+                    TransferJobState::Paused | TransferJobState::Partial
+                ) {
+                    match service.resume_job(&owner, id, now) {
+                        Ok(_) => {}
+                        Err(error) => self.report_error(error.to_string()),
+                    }
+                }
+                self.refresh_file_transfer_jobs(true);
+                true
+            }
+            Err(error) => {
+                self.report_error(error.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn transfer_dismiss(&mut self, id: u64) {
+        let terminal = self
+            .file_transfer_jobs
+            .iter()
+            .find(|job| job.record.id == id)
+            .is_some_and(|job| job.record.state.is_terminal());
+        if terminal {
+            self.dismissed_transfer_jobs.insert(id);
+            self.file_transfer_jobs.retain(|job| job.record.id != id);
+        }
+    }
+}

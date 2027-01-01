@@ -22,8 +22,9 @@ use rc_runtime::preview_sharing::{
     PreviewShareDirection, PreviewShareRequest, PreviewSharingService, PreviewTransmission,
 };
 use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
+use rcommander::model::dialogs::TransferDialogState;
 use rcommander::model::preview_share::PreviewOpenTargetState;
-use rcommander::model::{Model, PanelSurface, Side, ViewerMode, ViewerState};
+use rcommander::model::{CommandOutcome, Model, PanelSurface, Side, ViewerMode, ViewerState};
 
 #[derive(Default)]
 struct RecordingSink {
@@ -469,4 +470,188 @@ fn side_by_side_agent_activity_real_broker_operation_and_bidirectional_previews(
         rc_runtime::preview_sharing::PreviewShareState::Offered
     );
     let _ = PreviewShareDirection::AgentToUser;
+}
+
+#[test]
+fn core_ux2_durable_copy_move_survives_locked_file_and_ui_closure_without_ai() {
+    let (dir, mut model) = model_fixture();
+    let profile = model.config_dir_override.clone().unwrap();
+    let profile_id = profile_identity(&profile);
+    let store = model.durable_task_store.clone().unwrap();
+    model.file_transfer_service = Some(rc_runtime::file_transfers::FileTransferService::new(
+        store,
+        profile_id,
+        Some(profile.join("orders")),
+    ));
+    let workspace = dir.path().join("files");
+    let dest = dir.path().join("dest-ux2");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut sources = Vec::new();
+    for index in 0..5 {
+        let path = workspace.join(format!("locked-{index}.txt"));
+        std::fs::write(&path, format!("payload-{index}")).unwrap();
+        sources.push(path);
+    }
+    // Lock the second file (Windows share-mode lock; Unix read-only permissions).
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&sources[1])
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let lock = {
+        use std::os::unix::fs::PermissionsExt;
+        let handle = std::fs::File::open(&sources[1]).unwrap();
+        std::fs::set_permissions(&sources[1], std::fs::Permissions::from_mode(0o000)).unwrap();
+        handle
+    };
+    let focus_before = model.focus;
+    let selection_before = model.panel(Side::Left).selection.len();
+    let state = TransferDialogState {
+        background: true,
+        ask_overwrite: false,
+        overwrite: rc_core::ops::OverwriteMode::Overwrite,
+        ..TransferDialogState::new(
+            false,
+            sources
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect(),
+            dest.to_string_lossy().to_string(),
+        )
+    };
+    let id = model.start_transfer(&state).expect("job queued");
+    assert_eq!(model.focus, focus_before, "panel focus preserved");
+    assert_eq!(model.panel(Side::Left).selection.len(), selection_before);
+    assert!(
+        !model.show_transfer_manager,
+        "background choice stays unobtrusive"
+    );
+    // Closing a view must not cancel work.
+    model.show_transfer_manager = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while model.poll_transfers() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    model.poll_transfers();
+    let job = model
+        .file_transfer_job(id)
+        .expect("job retained for review")
+        .clone();
+    assert_eq!(
+        job.record.state,
+        rc_runtime::file_transfers::TransferJobState::Partial
+    );
+    assert_eq!(job.succeeded_items, 4);
+    assert_eq!(job.failed_items, 1);
+    assert_eq!(job.grouped_exceptions().len(), 1);
+    assert!(
+        model
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("locked-1.txt")
+    );
+    assert!(!dest.join("locked-1.txt").exists());
+    for index in [0usize, 2, 3, 4] {
+        assert_eq!(
+            std::fs::read_to_string(dest.join(format!("locked-{index}.txt"))).unwrap(),
+            format!("payload-{index}")
+        );
+    }
+    // Unlock and resolve only the grouped failure through the reviewed bulk action.
+    #[cfg(windows)]
+    drop(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        drop(lock);
+        std::fs::set_permissions(&sources[1], std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(model.transfer_bulk_action(
+        id,
+        rc_runtime::file_transfers::TransferBulkAction::RetryFailed
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while model.poll_transfers() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    model.poll_transfers();
+    let done = model.file_transfer_job(id).unwrap().clone();
+    assert_eq!(
+        done.record.state,
+        rc_runtime::file_transfers::TransferJobState::Completed
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest.join("locked-1.txt")).unwrap(),
+        "payload-1"
+    );
+    assert!(
+        done.items
+            .iter()
+            .filter(|item| item.state == rc_runtime::file_transfers::TransferItemState::Succeeded)
+            .count()
+            == 5
+    );
+    // Move through the foreground choice also runs off the GUI thread and opens the manager;
+    // the move removes the source only after verified publication.
+    let move_src = workspace.join("move-me.txt");
+    std::fs::write(&move_src, "move-payload").unwrap();
+    let move_dest = dir.path().join("dest-move-ux2");
+    std::fs::create_dir_all(&move_dest).unwrap();
+    let move_state = TransferDialogState {
+        background: false,
+        ask_overwrite: false,
+        overwrite: rc_core::ops::OverwriteMode::Overwrite,
+        ..TransferDialogState::new(
+            true,
+            vec![move_src.to_string_lossy().to_string()],
+            move_dest.to_string_lossy().to_string(),
+        )
+    };
+    let move_id = model
+        .start_transfer_foreground(&move_state)
+        .expect("move job");
+    assert!(
+        model.show_transfer_manager,
+        "foreground opens the progress manager"
+    );
+    model.show_transfer_manager = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while model.poll_transfers() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    model.poll_transfers();
+    let move_job = model.file_transfer_job(move_id).unwrap().clone();
+    assert_eq!(
+        move_job.record.state,
+        rc_runtime::file_transfers::TransferJobState::Completed
+    );
+    assert!(!move_src.exists());
+    assert_eq!(
+        std::fs::read_to_string(move_dest.join("move-me.txt")).unwrap(),
+        "move-payload"
+    );
+    // API/CLI synchronous path uses the same queue and returns an honest outcome.
+    let api_src = workspace.join("api.txt");
+    std::fs::write(&api_src, "api-payload").unwrap();
+    let api_dest = dir.path().join("dest-api-ux2");
+    std::fs::create_dir_all(&api_dest).unwrap();
+    let api_state = TransferDialogState::new(
+        false,
+        vec![api_src.to_string_lossy().to_string()],
+        api_dest.to_string_lossy().to_string(),
+    );
+    assert_eq!(model.run_transfer(&api_state), CommandOutcome::Ok);
+    assert_eq!(
+        std::fs::read_to_string(api_dest.join("api.txt")).unwrap(),
+        "api-payload"
+    );
 }

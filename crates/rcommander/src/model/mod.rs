@@ -39,6 +39,7 @@ pub mod dialogs;
 pub mod dir_picker;
 pub mod durable_proposals;
 pub mod egress;
+pub mod file_transfers;
 pub mod fonts;
 pub mod git;
 pub mod github_connections;
@@ -617,8 +618,18 @@ pub struct Model {
     pub quick_view: bool,
     /// Directory tree panel replaces the inactive panel.
     pub tree_view: bool,
-    /// Running background operations (copies, moves, deletes).
+    /// Running background delete operations (legacy OpHandle worker).
     pub transfers: Vec<OpHandle>,
+    /// Durable file-transfer queue service (schema v20) shared by foreground, background and API.
+    pub file_transfer_service: Option<rc_runtime::file_transfers::FileTransferService>,
+    /// Latest persisted file-transfer job snapshots for the manager window.
+    pub file_transfer_jobs: Vec<rc_runtime::file_transfers::FileTransferJob>,
+    /// Terminal jobs already reported on the status line.
+    pub reported_transfer_jobs: std::collections::BTreeSet<u64>,
+    /// Terminal jobs dismissed from the manager window (durable evidence is kept in SQLite).
+    pub dismissed_transfer_jobs: std::collections::BTreeSet<u64>,
+    /// Last time the durable transfer snapshots were refreshed from SQLite.
+    pub(crate) last_transfer_poll: Option<std::time::Instant>,
     /// Counter for operation ids.
     pub next_job_id: u64,
     /// The MCP client panel is open.
@@ -1229,6 +1240,11 @@ impl Model {
             quick_view: false,
             tree_view: false,
             transfers: Vec::new(),
+            file_transfer_service: None,
+            file_transfer_jobs: Vec::new(),
+            reported_transfer_jobs: std::collections::BTreeSet::new(),
+            dismissed_transfer_jobs: std::collections::BTreeSet::new(),
+            last_transfer_poll: None,
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,
@@ -1452,6 +1468,7 @@ impl Model {
         ));
         model.refresh_policy();
         model.initialize_durable_proposals();
+        model.initialize_file_transfers();
         model
             .github_connections
             .refresh_from_settings(&model.settings);
