@@ -844,7 +844,7 @@ fn existing_photo_capability_resolution_distinguishes_installed_offer_and_missin
     let missing = workshop
         .resolve_missing(&auth, CAPABILITY_TEXT_REVERSE_WORDS, None)
         .unwrap();
-    assert_eq!(missing.status, "missing");
+    assert_eq!(missing.status, "not_found_in_checked_sources");
     assert!(missing.workshop_recommended);
 }
 
@@ -874,13 +874,14 @@ fn workshop_scope(capability: &str, distribution: DistributionScope) -> Workshop
     }
 }
 
-fn consent() -> WorkshopConsent {
+fn consent_for(record: &CapabilityWorkshopRecord) -> WorkshopConsent {
     WorkshopConsent {
         accepted: true,
         scope_accepted: true,
         accepted_by: "owner".into(),
         accepted_at: 1_800_000_500,
         note: Some("scope reviewed".into()),
+        scope_digest: Some(crate::capability_workshop::workshop_scope_digest(record)),
     }
 }
 
@@ -907,7 +908,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
                 &rejected.id,
                 WorkshopConsent {
                     accepted: false,
-                    ..consent()
+                    ..consent_for(&rejected)
                 },
                 now + 1,
             )
@@ -930,7 +931,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
         .unwrap();
     assert_eq!(tasks_before, 0, "no linked Task exists before consent");
     let consent_task = workshop
-        .consent_workshop(&auth, &rejected.id, consent(), now + 2)
+        .consent_workshop(&auth, &rejected.id, consent_for(&rejected), now + 2)
         .unwrap();
     assert_eq!(consent_task.state, "in_progress");
     let linked_task_id = consent_task.linked_task_id.clone().unwrap();
@@ -959,7 +960,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
         )
         .unwrap();
     workshop
-        .consent_workshop(&auth, &proposed.id, consent(), now + 11)
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 11)
         .unwrap();
     workshop
         .create_workshop_artifact(&auth, &proposed.id, now + 12)
@@ -1041,7 +1042,7 @@ fn missing_capability_workshop_requires_consent_verifies_rejects_registers_redis
         )
         .unwrap();
     workshop
-        .consent_workshop(&auth, &proposed2.id, consent(), now + 21)
+        .consent_workshop(&auth, &proposed2.id, consent_for(&proposed2), now + 21)
         .unwrap();
     let created2 = workshop
         .create_workshop_artifact(&auth, &proposed2.id, now + 22)
@@ -1120,13 +1121,7 @@ fn registration_distribution_scope_is_isolated_per_personal_project_household_an
             .consent_workshop(
                 &owner,
                 &proposed.id,
-                WorkshopConsent {
-                    accepted: true,
-                    scope_accepted: true,
-                    accepted_by: "owner".into(),
-                    accepted_at: now + index as i64 * 10 + 1,
-                    note: None,
-                },
+                consent_for(&proposed),
                 now + index as i64 * 10 + 1,
             )
             .unwrap();
@@ -1226,7 +1221,7 @@ fn stale_assignment_refuses_publication_and_preserves_historical_workshop() {
     let proposed = workshop.propose_workshop(&owner, scope, now).unwrap();
     assert_eq!(proposed.assignment_revision, Some(1));
     workshop
-        .consent_workshop(&owner, &proposed.id, consent(), now + 1)
+        .consent_workshop(&owner, &proposed.id, consent_for(&proposed), now + 1)
         .unwrap();
     workshop
         .create_workshop_artifact(&owner, &proposed.id, now + 2)
@@ -1346,14 +1341,15 @@ fn capability_task_service_runs_route_execute_inventory_resolve_and_workshop_ope
             now + 3,
         )
         .unwrap();
-    let workshop_id = proposed.workshop.unwrap().id;
+    let proposed_record = proposed.workshop.unwrap();
+    let workshop_id = proposed_record.id.clone();
     let consent_result = service
         .execute(
             &auth,
             &CapabilityTaskRequest {
                 operation: Some(CapabilityTaskOperation::WorkshopConsent),
                 workshop_id: Some(workshop_id.clone()),
-                consent: Some(consent()),
+                consent: Some(consent_for(&proposed_record)),
                 ..Default::default()
             },
             now + 4,
@@ -1394,4 +1390,266 @@ fn capability_task_service_runs_route_execute_inventory_resolve_and_workshop_ope
         now + 8,
     );
     assert_eq!(denied.unwrap_err().code(), "owner_approval_required");
+}
+
+#[test]
+fn missing_resolution_reports_only_real_discovery_work_and_unchecked_sources() {
+    let fx = Fx::new();
+    let (router, workshop) = fx.workshop(CapabilityRouter::default_providers());
+    let auth = RoutingAuthorization::owner();
+    let missing = workshop
+        .resolve_missing(&auth, CAPABILITY_TEXT_REVERSE_WORDS, None)
+        .unwrap();
+    assert_eq!(missing.status, "not_found_in_checked_sources");
+    assert!(missing.workshop_recommended);
+    assert!(
+        missing
+            .explanation_codes
+            .contains(&"not_found_in_checked_sources".to_string())
+    );
+    assert!(
+        missing
+            .explanation_codes
+            .contains(&"unchecked_sources_remain".to_string())
+    );
+    assert!(
+        !missing
+            .explanation_codes
+            .iter()
+            .any(|code| code == "genuinely_missing")
+    );
+    let step = |source: &str| {
+        missing
+            .discovery_steps
+            .iter()
+            .find(|step| step.source == source)
+            .unwrap_or_else(|| panic!("missing step {source}"))
+    };
+    assert_eq!(step("registered_providers").outcome, "checked_no_match");
+    assert_eq!(
+        step("existing_native_catalogue").outcome,
+        "checked_no_match"
+    );
+    assert_eq!(
+        step("reviewed_acquisition_offers").outcome,
+        "checked_no_match"
+    );
+    assert_eq!(step("open_source_alternatives").outcome, "not_checked");
+    assert_eq!(step("installed_applications").outcome, "not_checked");
+    assert_eq!(step("authorized_plugins").outcome, "not_configured");
+    assert_eq!(step("registered_mcp_tools").outcome, "not_configured");
+    assert!(
+        !missing
+            .steps
+            .iter()
+            .any(|step| step.ends_with(".checked") && step.contains("open_source"))
+    );
+    // Reviewed PhotoCraft offer is a real local table hit; unperformed sources stay unchecked.
+    let photo = workshop
+        .resolve_missing(&auth, CAPABILITY_IMAGE_EDIT, None)
+        .unwrap();
+    let offer_step = photo
+        .discovery_steps
+        .iter()
+        .find(|step| step.source == "reviewed_acquisition_offers")
+        .unwrap();
+    assert_eq!(offer_step.outcome, "checked_with_matches");
+    assert!(
+        offer_step
+            .matches
+            .iter()
+            .any(|name| name.contains("PhotoCraft"))
+    );
+    assert!(
+        photo
+            .explanation_codes
+            .iter()
+            .any(|code| code == "reviewed_acquisition_offer")
+    );
+    // Translation has the real local binding ready and Argos honestly unavailable.
+    let translate = workshop
+        .resolve_missing(&auth, CAPABILITY_TRANSLATE_TEXT, None)
+        .unwrap();
+    assert_eq!(translate.status, "available_ready");
+    let providers = translate
+        .discovery_steps
+        .iter()
+        .find(|step| step.source == "registered_providers")
+        .unwrap();
+    assert_eq!(providers.outcome, "checked_with_matches");
+    assert!(
+        providers
+            .matches
+            .iter()
+            .any(|id| id.contains("local_lexicon"))
+    );
+    assert!(providers.matches.iter().any(|id| id.contains("argos")));
+    // Router inventory failure is reported as failed, not converted into "no matches".
+    let failed = workshop
+        .resolve_missing(
+            &auth,
+            CAPABILITY_TRANSLATE_TEXT,
+            Some("order:missing-order"),
+        )
+        .unwrap();
+    assert_eq!(
+        failed
+            .discovery_steps
+            .iter()
+            .find(|step| step.source == "registered_providers")
+            .unwrap()
+            .outcome,
+        "failed"
+    );
+    assert!(
+        failed
+            .explanation_codes
+            .iter()
+            .any(|code| code == "unchecked_sources_remain")
+    );
+    let _ = router;
+}
+
+#[test]
+fn workshop_functional_acceptance_checks_expected_output_and_reports_manual_review() {
+    let fx = Fx::new();
+    let (router, workshop) = fx.workshop(CapabilityRouter::default_providers());
+    let auth = RoutingAuthorization::owner();
+    let now = 1_800_000_900;
+    // Word-count expectation with a wrongly implemented reverse_words transform must fail.
+    let mut wrong = workshop_scope("workshop.word_count", DistributionScope::Personal);
+    wrong.transform = "reverse_words".into();
+    wrong.acceptance_criteria = vec!["Count words in the input".into()];
+    let proposed = workshop.propose_workshop(&auth, wrong, now).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 1)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 2)
+        .unwrap();
+    let failed = workshop
+        .verify_workshop(&auth, &proposed.id, now + 3)
+        .unwrap();
+    assert_eq!(failed.state, "verification_failed");
+    let check = failed
+        .verification
+        .as_ref()
+        .unwrap()
+        .checks
+        .iter()
+        .find(|check| check.name == "functional_acceptance")
+        .unwrap();
+    assert!(!check.passed);
+    assert_eq!(check.code, "transform_expectation_mismatch");
+    assert!(
+        workshop
+            .approve_and_register(&auth, &proposed.id, false, now + 4)
+            .is_err()
+    );
+    assert!(workshop.registrations(&auth).unwrap().is_empty());
+    workshop
+        .reject_workshop(&auth, &proposed.id, "wrong transform", now + 5)
+        .unwrap();
+    // Correct word_count passes with expected-output and boundary cases.
+    let mut right = workshop_scope("workshop.word_count", DistributionScope::Personal);
+    right.transform = "word_count".into();
+    right.acceptance_criteria = vec!["Count words in the input".into()];
+    let proposed = workshop.propose_workshop(&auth, right, now + 10).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 11)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 12)
+        .unwrap();
+    let verified = workshop
+        .verify_workshop(&auth, &proposed.id, now + 13)
+        .unwrap();
+    assert_eq!(verified.state, "verified");
+    let verification = verified.verification.as_ref().unwrap();
+    assert!(verification.passed);
+    assert!(verification.acceptance_cases_checked >= 3);
+    assert!(!verification.manual_review_required);
+    // A non-machine-checkable acceptance criterion requires explicit manual review.
+    let mut manual = workshop_scope("workshop.reverse_manual", DistributionScope::Personal);
+    manual.transform = "reverse_words".into();
+    manual.acceptance_criteria = vec![
+        "Reverse words in the input".into(),
+        "Tone must feel friendly to a human reviewer".into(),
+    ];
+    let proposed = workshop.propose_workshop(&auth, manual, now + 20).unwrap();
+    workshop
+        .consent_workshop(&auth, &proposed.id, consent_for(&proposed), now + 21)
+        .unwrap();
+    workshop
+        .create_workshop_artifact(&auth, &proposed.id, now + 22)
+        .unwrap();
+    let verified = workshop
+        .verify_workshop(&auth, &proposed.id, now + 23)
+        .unwrap();
+    assert_eq!(verified.state, "verified");
+    let verification = verified.verification.as_ref().unwrap();
+    assert!(verification.manual_review_required);
+    assert!(
+        verification
+            .manual_review_criteria
+            .iter()
+            .any(|criterion| criterion.contains("friendly"))
+    );
+    let _ = router;
+}
+
+#[test]
+fn local_lexicon_translates_multiple_terms_preserves_protected_spans_and_reports_coverage() {
+    let provider = LocalLexiconTranslator;
+    let translate = |text: &str, source: &str, target: &str| {
+        provider
+            .invoke(&json!({
+                "text": text,
+                "source_language": source,
+                "target_language": target
+            }))
+            .unwrap()
+    };
+    let save_cancel = translate("Save Cancel", "en", "cs");
+    assert_eq!(save_cancel["text"], "Uložit Zrušit");
+    assert_eq!(save_cancel["translation_status"], "complete");
+    assert_eq!(save_cancel["translation_mode"], "direct");
+    let punctuation = translate("Save, Cancel!", "en", "cs");
+    assert_eq!(punctuation["text"], "Uložit, Zrušit!");
+    assert_eq!(punctuation["translation_status"], "complete");
+    let whitespace = translate("  Save    Cancel  ", "en", "cs");
+    assert_eq!(whitespace["text"], "  Uložit    Zrušit  ");
+    let boundary = translate("SaveCancel", "en", "cs");
+    assert_eq!(boundary["text"], "SaveCancel");
+    assert_eq!(boundary["translation_status"], "unchanged");
+    let mixed = translate("Save unknown Cancel", "en", "cs");
+    assert_eq!(mixed["text"], "Uložit unknown Zrušit");
+    assert_eq!(mixed["translation_status"], "partial");
+    assert_eq!(mixed["untranslated_terms"], json!(["unknown"]));
+    let protected = translate(
+        "`Save Cancel` {Save} {{Cancel}} https://example.com/Save <Save> %s 123",
+        "en",
+        "cs",
+    );
+    assert_eq!(
+        protected["text"],
+        "`Save Cancel` {Save} {{Cancel}} https://example.com/Save <Save> %s 123"
+    );
+    assert_eq!(protected["translation_status"], "unchanged");
+    let mixed_protected = translate("Hello {name}, Save {{value}} 42", "en", "cs");
+    assert_eq!(mixed_protected["text"], "ahoj {name}, Uložit {{value}} 42");
+    assert_eq!(mixed_protected["translation_status"], "complete");
+    let multiple_phrases = translate("Good morning! Save Cancel.", "en", "cs");
+    assert_eq!(multiple_phrases["text"], "Dobré ráno! Uložit Zrušit.");
+    assert_eq!(multiple_phrases["translation_status"], "complete");
+    let pivot = translate("Uložit Zrušit", "cs", "ar");
+    assert_eq!(pivot["translation_mode"], "pivot");
+    assert_eq!(pivot["translation_status"], "complete");
+    assert_eq!(pivot["text"], "حفظ إلغاء");
+    let back = translate("حفظ إلغاء", "ar", "cs");
+    assert_eq!(back["translation_mode"], "pivot");
+    assert_eq!(back["text"], "Uložit Zrušit");
+    let unchanged = translate("foobar baz", "en", "cs");
+    assert_eq!(unchanged["text"], "foobar baz");
+    assert_eq!(unchanged["translation_status"], "unchanged");
 }

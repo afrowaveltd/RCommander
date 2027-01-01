@@ -272,3 +272,7 @@ Validation commands and exact results are recorded in `ImplementationStatus.md` 
   mock provider and report bytes/estimates separately from provider token counts.
 - Workplace UI has model/localization/compile coverage and existing UI tests; no new pixel
   snapshot or manual desktop session was recorded.
+
+## Follow-up
+
+Production selection, native Workshop workflow, honest discovery, functional acceptance, lexicon correctness and Workplace usability/localization follow-up corrections and evidence are in [KIT2-Followup-2027-01-01.md](KIT2-Followup-2027-01-01.md).

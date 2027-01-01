@@ -1808,6 +1808,51 @@ fn kit2_fresh_heldout_benchmark_reports_exact_binding_multi_coverage_effects_and
     assert_eq!(report.total_inference_calls, 0);
 }
 
+#[test]
+fn kit2_late_catalogue_exact_selection_finds_tools_at_the_end_of_a_large_catalogue() {
+    let fixture = Fixture::new();
+    let base = fixture.catalogue_with(false, None, None);
+    let catalogue = benchmark::synthetic_catalogue(&base, 1_000);
+    let service = ToolkitService::new(fixture.store.clone(), catalogue.clone());
+    let mut measured = Vec::new();
+    for index in [100usize, 500, 995] {
+        let tool_id = catalogue.entries()[index].id();
+        let context = ToolkitContext::new(
+            ToolkitScope::new(fixture.profile_id.clone(), format!("late-{index}")),
+            "default",
+        );
+        let started = std::time::Instant::now();
+        let result = service
+            .execute(
+                &context,
+                &ToolkitTaskRequest {
+                    operation: Some(ToolkitTaskOperation::Prepare),
+                    request_text: Some(tool_id.clone()),
+                    ..Default::default()
+                },
+                1_952_000_000 + index as i64,
+            )
+            .unwrap();
+        let micros = started.elapsed().as_micros() as u64;
+        let view = result.toolkit.unwrap();
+        assert!(
+            view.effective_tools.iter().any(|tool| tool.id == tool_id),
+            "late catalogue tool {tool_id} at index {index} must be selected"
+        );
+        assert!(view.available_tools.contains(&tool_id));
+        measured.push(serde_json::json!({
+            "index": index,
+            "tool_id": tool_id,
+            "latency_micros": micros,
+            "explicit": view.explicit_tools.contains(&tool_id),
+        }));
+    }
+    println!(
+        "KIT2_LATE_CATALOGUE_SELECTION={}",
+        serde_json::json!(measured)
+    );
+}
+
 fn rc_runtime_stage() -> crate::toolkits::ToolkitInvocationStage {
     crate::toolkits::ToolkitInvocationStage::Executed
 }

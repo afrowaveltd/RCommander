@@ -58,6 +58,10 @@ pub struct WorkshopConsent {
     pub accepted_by: String,
     pub accepted_at: i64,
     pub note: Option<String>,
+    /// Digest of the reviewed workshop scope (`workshop_scope_digest`). Consent is bound to this
+    /// exact proposal and cannot be replayed against another workshop or a changed scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +90,14 @@ pub struct WorkshopVerification {
     pub checks: Vec<VerificationCheck>,
     pub isolation: String,
     pub verified_at: i64,
+    /// True when free-form acceptance criteria could not be fully machine-checked and a person
+    /// (or additional verification) must review them before relying on the result.
+    #[serde(default)]
+    pub manual_review_required: bool,
+    #[serde(default)]
+    pub manual_review_criteria: Vec<String>,
+    #[serde(default)]
+    pub acceptance_cases_checked: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +158,37 @@ impl CapabilityWorkshopRecord {
             .as_bytes(),
         );
     }
+}
+
+/// Stable digest of every reviewable field of a workshop scope. Consent and approval bind this
+/// digest so a proposal cannot silently change (or a consent carry over to another workshop).
+pub fn workshop_scope_digest(record: &CapabilityWorkshopRecord) -> String {
+    let material = json!({
+        "id": record.id,
+        "profile_id": record.profile_id,
+        "owner_principal": record.owner_principal,
+        "order_id": record.order_id,
+        "assignment_revision": record.assignment_revision,
+        "origin_task_id": record.origin_task_id,
+        "capability_id": record.capability_id,
+        "desired_behavior": record.desired_behavior,
+        "transform": record.transform,
+        "input_contract": record.input_contract,
+        "output_contract": record.output_contract,
+        "acceptance_criteria": record.acceptance_criteria,
+        "environment": record.environment,
+        "required_permissions": record.required_permissions.iter().map(|p| p.code()).collect::<Vec<_>>(),
+        "dependencies": record.dependencies,
+        "privacy_constraints": record.privacy_constraints,
+        "ownership": record.ownership,
+        "distribution_scope": record.distribution_scope.code(),
+        "verification_requirements": record.verification_requirements,
+    });
+    hash_bytes(
+        serde_json::to_string(&material)
+            .unwrap_or_default()
+            .as_bytes(),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +278,16 @@ pub struct ExistingSolutionProposal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryStepResult {
+    pub source: String,
+    /// checked_with_matches | checked_no_match | unavailable | not_configured | not_checked |
+    /// failed | unknown
+    pub outcome: String,
+    pub matches: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissingCapabilityResolution {
     pub capability_id: String,
     pub status: String,
@@ -243,7 +296,10 @@ pub struct MissingCapabilityResolution {
     pub native_alternatives: Vec<String>,
     pub acquisition_proposal: Option<ExistingSolutionProposal>,
     pub workshop_recommended: bool,
+    /// Legacy compact summary derived from `discovery_steps` (never claims an unperformed check).
     pub steps: Vec<String>,
+    #[serde(default)]
+    pub discovery_steps: Vec<DiscoveryStepResult>,
     pub explanation_codes: Vec<String>,
     pub content_trust: String,
 }
@@ -441,31 +497,184 @@ impl CapabilityWorkshopService {
         capability_id: &str,
         order_id: Option<&str>,
     ) -> Result<MissingCapabilityResolution, WorkshopError> {
-        let inventory = self.router.inventory(auth, order_id)?;
+        let mut discovery_steps: Vec<DiscoveryStepResult> = Vec::new();
         let mut existing_provider_ids = Vec::new();
         let mut unavailable_provider_ids = Vec::new();
-        for provider in &inventory {
-            if provider.capability_id != capability_id {
-                continue;
+        let mut provider_matches: Vec<String> = Vec::new();
+        // 1. Real authorized provider/registration inventory (built-ins plus visible workshop
+        // registrations). A failure is reported as failed, never as "no matches".
+        match self.router.inventory(auth, order_id) {
+            Ok(inventory) => {
+                let mut ready = 0usize;
+                let mut unavailable = 0usize;
+                for provider in &inventory {
+                    if provider.capability_id != capability_id {
+                        continue;
+                    }
+                    provider_matches.push(provider.provider_id.clone());
+                    if provider.readiness == ProviderReadiness::Ready {
+                        ready += 1;
+                        existing_provider_ids.push(provider.provider_id.clone());
+                    } else {
+                        unavailable += 1;
+                        unavailable_provider_ids.push(provider.provider_id.clone());
+                    }
+                }
+                if capability_id == CAPABILITY_TRANSLATE_TEXT {
+                    let argos = unavailable_argos_provider();
+                    provider_matches.push(argos.provider_id.clone());
+                    unavailable += 1;
+                    unavailable_provider_ids.push(argos.provider_id);
+                }
+                discovery_steps.push(DiscoveryStepResult {
+                    source: "registered_providers".into(),
+                    outcome: if provider_matches.is_empty() {
+                        "checked_no_match".into()
+                    } else {
+                        "checked_with_matches".into()
+                    },
+                    matches: provider_matches.clone(),
+                    detail: format!("{ready} ready, {unavailable} unavailable or unconfigured"),
+                });
             }
-            if provider.readiness == ProviderReadiness::Ready {
-                existing_provider_ids.push(provider.provider_id.clone());
-            } else {
-                unavailable_provider_ids.push(provider.provider_id.clone());
+            Err(error) => {
+                discovery_steps.push(DiscoveryStepResult {
+                    source: "registered_providers".into(),
+                    outcome: "failed".into(),
+                    matches: Vec::new(),
+                    detail: error.code().to_string(),
+                });
             }
         }
-        let mut steps = vec![
-            "existing_native_checked".to_string(),
-            "available_authorized_plugins_checked".to_string(),
-            "registered_mcp_tools_and_providers_checked".to_string(),
-            "installed_applications_and_integrations_checked".to_string(),
-            "existing_afrowave_applications_checked".to_string(),
-            "composable_workflows_checked".to_string(),
-            "open_source_alternatives_checked".to_string(),
-        ];
+        // 2. Existing native RCommander toolkit catalogue (actual deterministic catalogue).
+        let catalogue = crate::toolkits::ToolkitCatalogue::runtime_default();
+        let native_matches: Vec<String> = catalogue
+            .entries()
+            .iter()
+            .filter(|entry| {
+                entry.id() == capability_id
+                    || entry.record.tool == capability_id
+                    || entry.record.summary.contains(capability_id)
+            })
+            .map(|entry| entry.id())
+            .collect();
+        discovery_steps.push(DiscoveryStepResult {
+            source: "existing_native_catalogue".into(),
+            outcome: if native_matches.is_empty() {
+                "checked_no_match".into()
+            } else {
+                "checked_with_matches".into()
+            },
+            matches: native_matches,
+            detail: "searched the installed deterministic toolkit catalogue".into(),
+        });
+        // 3. Composable workshop workflows/registrations are part of the visible provider
+        // inventory; report the subset honestly.
+        let workshop_matches: Vec<String> = discovery_steps
+            .first()
+            .map(|step| {
+                step.matches
+                    .iter()
+                    .filter(|id| id.starts_with("workshop."))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        discovery_steps.push(DiscoveryStepResult {
+            source: "composable_workflows".into(),
+            outcome: if discovery_steps
+                .first()
+                .map(|step| step.outcome == "failed")
+                .unwrap_or(true)
+            {
+                "failed".into()
+            } else if workshop_matches.is_empty() {
+                "checked_no_match".into()
+            } else {
+                "checked_with_matches".into()
+            },
+            matches: workshop_matches,
+            detail: "checked visible workshop-registered declarative workflows".into(),
+        });
+        // 4. Reviewed acquisition offers are a real local catalogue lookup (no download or
+        // install). Only capabilities with such a reviewed offer are matched.
+        let offer: Option<AcquisitionOffer> = match capability_id {
+            CAPABILITY_IMAGE_EDIT => CapabilityGoal::ImageEdit.offer(),
+            _ => None,
+        };
+        discovery_steps.push(DiscoveryStepResult {
+            source: "reviewed_acquisition_offers".into(),
+            outcome: if offer.is_some() {
+                "checked_with_matches".into()
+            } else {
+                "checked_no_match".into()
+            },
+            matches: offer
+                .as_ref()
+                .map(|offer| vec![format!("{}@{}", offer.name, offer.version)])
+                .unwrap_or_default(),
+            detail:
+                "checked the reviewed acquisition offer table; nothing was installed or downloaded"
+                    .into(),
+        });
+        // Sources that this service genuinely cannot inspect are reported as not configured /
+        // unavailable / not checked. They are never evidence that a capability does not exist.
+        discovery_steps.push(DiscoveryStepResult {
+            source: "authorized_plugins".into(),
+            outcome: "not_configured".into(),
+            matches: Vec::new(),
+            detail: "no authorized plugin inventory is exposed to this resolution path".into(),
+        });
+        discovery_steps.push(DiscoveryStepResult {
+            source: "registered_mcp_tools".into(),
+            outcome: "not_configured".into(),
+            matches: Vec::new(),
+            detail: "no MCP tool inventory is attached to this resolution path; configure/attach one before treating this source as checked".into(),
+        });
+        discovery_steps.push(DiscoveryStepResult {
+            source: "installed_applications".into(),
+            outcome: "not_checked".into(),
+            matches: Vec::new(),
+            detail: "operating-system application inventory was not searched; installation must use an approved acquisition mechanism".into(),
+        });
+        discovery_steps.push(DiscoveryStepResult {
+            source: "integrations".into(),
+            outcome: "not_configured".into(),
+            matches: Vec::new(),
+            detail: "no integration inventory is attached to this resolution path".into(),
+        });
+        discovery_steps.push(DiscoveryStepResult {
+            source: "afrowave_applications".into(),
+            outcome: "not_configured".into(),
+            matches: Vec::new(),
+            detail: "no Afrowave application inventory is attached to this resolution path".into(),
+        });
+        discovery_steps.push(DiscoveryStepResult {
+            source: "open_source_alternatives".into(),
+            outcome: "not_checked".into(),
+            matches: Vec::new(),
+            detail: "no external repository or open-source search was performed; no network access was used".into(),
+        });
+        let steps: Vec<String> = discovery_steps
+            .iter()
+            .map(|step| format!("{}.{}", step.source, step.outcome))
+            .collect();
+        let incomplete_sources: Vec<String> = discovery_steps
+            .iter()
+            .filter(|step| {
+                matches!(
+                    step.outcome.as_str(),
+                    "unavailable" | "not_configured" | "not_checked" | "failed" | "unknown"
+                )
+            })
+            .map(|step| step.source.clone())
+            .collect();
         let mut explanation_codes = Vec::new();
         if !existing_provider_ids.is_empty() {
             explanation_codes.push("existing_provider_available".into());
+            if !incomplete_sources.is_empty() {
+                explanation_codes.push("unchecked_sources_remain".into());
+            }
             return Ok(MissingCapabilityResolution {
                 capability_id: capability_id.into(),
                 status: "available_ready".into(),
@@ -475,18 +684,16 @@ impl CapabilityWorkshopService {
                 acquisition_proposal: None,
                 workshop_recommended: false,
                 steps,
+                discovery_steps,
                 explanation_codes,
                 content_trust: "data_only".into(),
             });
         }
-        let offer: Option<AcquisitionOffer> = match capability_id {
-            CAPABILITY_IMAGE_EDIT => CapabilityGoal::ImageEdit.offer(),
-            _ => None,
-        };
         if let Some(offer) = offer {
-            steps.push("reviewed_acquisition_offer_found".into());
-            steps.push("installation_not_performed".into());
             explanation_codes.push("reviewed_acquisition_offer".into());
+            if !incomplete_sources.is_empty() {
+                explanation_codes.push("unchecked_sources_remain".into());
+            }
             let platform = match std::env::consts::OS {
                 "windows" => "windows x86_64 portable",
                 "linux" => "linux x86_64 AppImage",
@@ -523,21 +730,30 @@ impl CapabilityWorkshopService {
                 acquisition_proposal: Some(proposal),
                 workshop_recommended: false,
                 steps,
+                discovery_steps,
                 explanation_codes,
                 content_trust: "data_only".into(),
             });
         }
-        steps.push("existing_solution_insufficient".into());
-        explanation_codes.push("genuinely_missing".into());
+        explanation_codes.push("not_found_in_checked_sources".into());
+        if !incomplete_sources.is_empty() {
+            explanation_codes.push("unchecked_sources_remain".into());
+        }
+        let final_status = if incomplete_sources.is_empty() {
+            "missing"
+        } else {
+            "not_found_in_checked_sources"
+        };
         Ok(MissingCapabilityResolution {
             capability_id: capability_id.into(),
-            status: "missing".into(),
+            status: final_status.into(),
             existing_provider_ids,
             unavailable_provider_ids,
             native_alternatives: Vec::new(),
             acquisition_proposal: None,
             workshop_recommended: true,
             steps,
+            discovery_steps,
             explanation_codes,
             content_trust: "data_only".into(),
         })
@@ -640,6 +856,13 @@ impl CapabilityWorkshopService {
             return Err(WorkshopError::new(
                 "workshop_consent_required",
                 "Workshop scope must be explicitly accepted before a task is created.",
+            ));
+        }
+        let expected_digest = workshop_scope_digest(&record);
+        if consent.scope_digest.as_deref() != Some(expected_digest.as_str()) {
+            return Err(WorkshopError::new(
+                "workshop_consent_scope_mismatch",
+                "Consent does not match the reviewed workshop scope; review the proposal again.",
             ));
         }
         if record.distribution_scope == DistributionScope::Public && !auth.is_owner {
@@ -932,31 +1155,78 @@ impl CapabilityWorkshopService {
                 "invalid_schema".into()
             },
         });
-        // Functional acceptance test on an isolated sample input.
-        let sample = sample_for_input_schema(manifest.get("input_schema").unwrap_or(&Value::Null));
-        let functional_ok = schema_valid
-            && validate_input_schema(
-                manifest.get("input_schema").unwrap_or(&Value::Null),
-                &sample,
-            )
-            .is_ok()
-            && execute_declarative_transform(
-                manifest
-                    .get("transform")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                &sample,
-                manifest.get("input_schema"),
-            )
-            .is_ok();
+        // Functional acceptance validates actual output against independent expected output for
+        // representative and boundary inputs. Successful execution alone is not acceptance.
+        let manifest_transform = manifest
+            .get("transform")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let functional_schema_valid = manifest
+            .get("input_schema")
+            .is_some_and(|schema| schema.get("type").and_then(Value::as_str) == Some("object"));
+        let (functional_code, acceptance_cases_checked) = if !functional_schema_valid {
+            ("failed".to_string(), 0usize)
+        } else if manifest_transform != record.transform {
+            ("transform_mismatch".to_string(), 0usize)
+        } else {
+            match expected_transform_from_expectations(&record) {
+                Err(()) => ("ambiguous_expected_transform".to_string(), 0usize),
+                Ok(Some(expected)) if expected != manifest_transform => {
+                    ("transform_expectation_mismatch".to_string(), 0usize)
+                }
+                Ok(_) => {
+                    let cases = declarative_acceptance_cases(manifest_transform);
+                    let mut all_ok = !cases.is_empty();
+                    for (_, input, expected_text) in &cases {
+                        if validate_input_schema(
+                            manifest.get("input_schema").unwrap_or(&Value::Null),
+                            input,
+                        )
+                        .is_err()
+                        {
+                            all_ok = false;
+                            break;
+                        }
+                        match execute_declarative_transform(
+                            manifest_transform,
+                            input,
+                            manifest.get("input_schema"),
+                        ) {
+                            Ok(output) => {
+                                let actual = output
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                if actual != *expected_text
+                                    || output.get("transform").and_then(Value::as_str)
+                                        != Some(manifest_transform)
+                                {
+                                    all_ok = false;
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    (
+                        if all_ok {
+                            "passed".to_string()
+                        } else {
+                            "output_mismatch".to_string()
+                        },
+                        cases.len(),
+                    )
+                }
+            }
+        };
+        let functional_ok = functional_code == "passed";
         checks.push(VerificationCheck {
             name: "functional_acceptance".into(),
             passed: functional_ok,
-            code: if functional_ok {
-                "passed".into()
-            } else {
-                "failed".into()
-            },
+            code: functional_code,
         });
         let boundary_ok = validate_input_schema(
             manifest.get("input_schema").unwrap_or(&Value::Null),
@@ -1007,12 +1277,27 @@ impl CapabilityWorkshopService {
             },
         });
         let passed = checks.iter().all(|check| check.passed);
+        let machine_expectation = expected_transform_from_expectations(&record).ok().flatten();
+        let manual_review_criteria: Vec<String> = record
+            .acceptance_criteria
+            .iter()
+            .filter(|criterion| {
+                let lower = criterion.to_ascii_lowercase();
+                machine_expectation.is_none()
+                    || !criterion_mentions_transform(&lower, machine_expectation.unwrap())
+            })
+            .cloned()
+            .collect();
+        let manual_review_required = !manual_review_criteria.is_empty();
         record.verification = Some(WorkshopVerification {
             artifact_digest: artifact_digest.clone(),
             passed,
             checks,
             isolation: "declarative_workflow_no_arbitrary_code; temporary profile directory".into(),
             verified_at: now,
+            manual_review_required,
+            manual_review_criteria,
+            acceptance_cases_checked,
         });
         record.state = if passed {
             "verified".into()
@@ -1098,14 +1383,15 @@ impl CapabilityWorkshopService {
                 "Approval requires a verified artifact.",
             ));
         }
-        if record
-            .consent
-            .as_ref()
-            .is_none_or(|c| !c.accepted || !c.scope_accepted)
-        {
+        let current_scope_digest = workshop_scope_digest(&record);
+        if record.consent.as_ref().is_none_or(|c| {
+            !c.accepted
+                || !c.scope_accepted
+                || c.scope_digest.as_deref() != Some(current_scope_digest.as_str())
+        }) {
             return Err(WorkshopError::new(
                 "workshop_consent_required",
-                "Workshop consent is missing.",
+                "Workshop consent is missing or does not match the reviewed scope.",
             ));
         }
         if record.distribution_scope == DistributionScope::Public && !public_authorized {
@@ -1686,29 +1972,122 @@ fn execute_declarative_transform(
     Ok(json!({"text": result, "transform": transform}))
 }
 
-fn sample_for_input_schema(schema: &Value) -> Value {
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return json!({"text": "hello world"});
-    };
-    let mut sample = serde_json::Map::new();
-    for (key, property) in properties {
-        let value = match property.get("type").and_then(Value::as_str) {
-            Some("string") => {
-                if let Some(values) = property.get("enum").and_then(Value::as_array) {
-                    values.first().cloned().unwrap_or(json!("hello world"))
-                } else {
-                    json!("hello world")
-                }
+fn expected_transform_from_expectations(
+    record: &CapabilityWorkshopRecord,
+) -> Result<Option<&'static str>, ()> {
+    let text = format!(
+        "{} {}",
+        record.capability_id,
+        record.acceptance_criteria.join(" ")
+    )
+    .to_ascii_lowercase();
+    let mut expected: Option<&'static str> = None;
+    for (transform, phrases) in [
+        (
+            "word_count",
+            &[
+                "word_count",
+                "word count",
+                "count words",
+                "counts words",
+                "word counting",
+            ][..],
+        ),
+        (
+            "reverse_words",
+            &[
+                "reverse_words",
+                "reverse words",
+                "reverses words",
+                "reversed words",
+                "reverse the words",
+            ][..],
+        ),
+        (
+            "uppercase",
+            &[
+                "uppercase",
+                "upper-case",
+                "upper case",
+                "convert to uppercase",
+            ][..],
+        ),
+    ] {
+        if phrases.iter().any(|phrase| text.contains(phrase)) {
+            if expected.is_some() && expected != Some(transform) {
+                return Err(());
             }
-            Some("integer") | Some("number") => json!(1),
-            Some("boolean") => json!(true),
-            Some("array") => json!([]),
-            Some("object") => json!({}),
-            _ => json!("hello world"),
-        };
-        sample.insert(key.clone(), value);
+            expected = Some(transform);
+        }
     }
-    Value::Object(sample)
+    Ok(expected)
+}
+
+fn criterion_mentions_transform(criterion_lower: &str, transform: &str) -> bool {
+    let phrases: &[&str] = match transform {
+        "word_count" => &[
+            "word_count",
+            "word count",
+            "count words",
+            "counts words",
+            "word counting",
+        ],
+        "reverse_words" => &[
+            "reverse_words",
+            "reverse words",
+            "reverses words",
+            "reversed words",
+            "reverse the words",
+        ],
+        "uppercase" => &["uppercase", "upper-case", "upper case"],
+        _ => &[],
+    };
+    phrases
+        .iter()
+        .any(|phrase| criterion_lower.contains(phrase))
+}
+
+/// Independent expected-output cases for the built-in declarative transforms. These are not
+/// derived by calling the transform: acceptance compares actual output with these expectations.
+fn declarative_acceptance_cases(transform: &str) -> Vec<(&'static str, Value, &'static str)> {
+    match transform {
+        "reverse_words" => vec![
+            (
+                "representative",
+                json!({"text": "alpha beta gamma"}),
+                "gamma beta alpha",
+            ),
+            ("boundary_single", json!({"text": "single"}), "single"),
+            (
+                "boundary_whitespace",
+                json!({"text": "  alpha   beta  "}),
+                "beta alpha",
+            ),
+        ],
+        "uppercase" => vec![
+            (
+                "representative",
+                json!({"text": "Hello, world! 123"}),
+                "HELLO, WORLD! 123",
+            ),
+            (
+                "boundary_unicode",
+                json!({"text": "žluťoučký kůň"}),
+                "ŽLUŤOUČKÝ KŮŇ",
+            ),
+            ("boundary_single", json!({"text": "a"}), "A"),
+        ],
+        "word_count" => vec![
+            ("representative", json!({"text": "one two three"}), "3"),
+            ("boundary_single", json!({"text": "one"}), "1"),
+            (
+                "boundary_whitespace",
+                json!({"text": "  alpha   beta  "}),
+                "2",
+            ),
+        ],
+        _ => Vec::new(),
+    }
 }
 
 /// Helper to build an honest unavailable Argos descriptor for inventory/resolution tests and
@@ -2053,6 +2432,24 @@ impl CapabilityTaskResult {
     }
 }
 
+fn verify_registration_workshop(
+    registration: Option<CapabilityRegistrationRecord>,
+    workshop_id: Option<&str>,
+) -> Result<(), WorkshopError> {
+    let registration = registration.ok_or_else(|| {
+        WorkshopError::new("registration_not_found", "Registration was not found.")
+    })?;
+    if let Some(workshop_id) = workshop_id.filter(|value| !value.trim().is_empty())
+        && registration.workshop_id != workshop_id
+    {
+        return Err(WorkshopError::new(
+            "registration_unrelated",
+            "The selected registration does not belong to the selected workshop.",
+        ));
+    }
+    Ok(())
+}
+
 pub struct CapabilityTaskService {
     store: SqliteTaskStore,
     profile_id: String,
@@ -2082,6 +2479,28 @@ impl CapabilityTaskService {
             CapabilityRouter::default_providers(),
             self.orders_root.clone(),
         ))
+    }
+
+    /// Digest of a stored workshop scope for consent/CLI clients; never returns another
+    /// principal's workshop.
+    pub fn workshop_scope_digest(
+        &self,
+        auth: &RoutingAuthorization,
+        workshop_id: &str,
+    ) -> Result<Option<String>, WorkshopError> {
+        let router = self.router();
+        let workshop = CapabilityWorkshopService::new(
+            self.store.clone(),
+            self.profile_id.clone(),
+            self.workshop_root.clone(),
+            self.orders_root.clone(),
+            router,
+        );
+        match workshop.authorized_workshop(auth, workshop_id) {
+            Ok(record) => Ok(Some(workshop_scope_digest(&record))),
+            Err(error) if error.code() == "workshop_not_found" => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn execute(
@@ -2210,6 +2629,10 @@ impl CapabilityTaskService {
                         "registration_id is required.",
                     )
                 })?;
+                verify_registration_workshop(
+                    workshop.load_registration(&registration_id)?,
+                    request.workshop_id.as_deref(),
+                )?;
                 result.registration = Some(workshop.set_registration_state(
                     auth,
                     &registration_id,
@@ -2224,6 +2647,10 @@ impl CapabilityTaskService {
                         "registration_id is required.",
                     )
                 })?;
+                verify_registration_workshop(
+                    workshop.load_registration(&registration_id)?,
+                    request.workshop_id.as_deref(),
+                )?;
                 result.registration = Some(workshop.set_registration_state(
                     auth,
                     &registration_id,

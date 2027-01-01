@@ -1,3 +1,52 @@
+# 2027-01-01 — KIT.2 follow-up handoff (production selection, Workshop workflow, honest discovery, lexicon and UI)
+
+**Goal.** Address the owner's focused KIT.2 follow-up on production toolkit selection, the native
+Workshop workflow, honest missing-capability resolution, functional Workshop acceptance, local
+lexicon correctness and Workplace usability/localization, delivering via a dedicated feature
+branch and PR with hosted quality gates. Branch `fix/kit2-followup` from `main` `7ff79033`;
+unrelated `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` preserved and not
+committed.
+
+**Changed files.** `crates/rc-runtime/src/capability_routing.rs` (+lexicon tokens/coverage),
+`crates/rc-runtime/src/capability_workshop.rs` (structured discovery, scope-digest consent,
+functional acceptance, manual review, registration/workshop validation, Model catalogue records),
+`crates/rc-runtime/src/capability_routing/tests.rs`,
+`crates/rc-runtime/src/toolkits/tests.rs` (late-catalogue benchmark case),
+`crates/rcommander/src/model/capability.rs` (dispatcher/selection/budget/stale results/tests),
+`crates/rcommander/src/ui/capability_view.rs` (selectable rows, distinct labels/help, dispatcher
+and tests), `crates/rcommander/src/model/toolchat.rs` (complete-catalogue selection before limits),
+`crates/rcommander/src/model/toolchat_native_tests.rs` (early/middle/late/overlap/pin/unavailable/
+denied production request tests), `crates/rcommander/src/model/toolkits.rs` (registered records in
+KIT.1 catalogue), `crates/rcommander/src/capability_cli.rs` (consent digest lookup), locale trees
+(both copies), `Docs/KIT2-Followup-2027-01-01.md` (new), `Docs/CapabilityRouting-KIT2-2026-12-31.md`,
+`ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+
+**Key decisions.** Selection is over the complete eligible catalogue before `MAX_OFFERED_TOOLS`
+(no-toolkit behavior unchanged); consent is bound to `workshop_scope_digest` and re-checked at
+approval; disable/remove require a visible registration matching the selected workshop; discovery
+never claims an unperformed source; functional acceptance uses independent expected outputs and
+flags non-machine-checkable criteria for manual review; lexicon reports coverage separately from
+successful provider execution; budget input distinguishes blank/zero/invalid without silently
+dropping constraints.
+
+**Verification.** Windows 11, stable Rust 1.99: `cargo fmt --all --check` exit 0;
+`cargo clippy --offline --workspace --all-targets -- -D warnings` exit 0; `cargo test --offline
+--workspace` exit 0 (100 suites, 4 966 passed, 0 failed, 45 ignored); `cargo test --offline
+--workspace --all-targets` exit 0 (86 suites, 4 943 passed, 0 failed, 45 ignored); Windows GNU
+cross-check exit 0; release build exit 0 (8m01s); focused tests capability_routing 14/14,
+toolkits 8/8, model capability 4/4, UI dispatcher 1/1, i18n_keys 7/7, capability_cli 1/1, late
+production selection 1/1, provider measurement 1/1. Benchmark fresh report: exact binding 2/1.0,
+family coverage 0.9167, complete multi 0.5, incorrect effect classes 0, clarification 1/1.0, mean
+latency 1,127 µs. Late selection 100/500/995 explicit, 4,098/3,582/3,432 µs. GUI launch smoke:
+alive, title `RCommander - …`, isolated profile created; no manual click-through.
+
+**Known risks / unverified.** Lexicon remains limited (not MT); Argos/LibreTranslate/AfuTrans/
+colleague not integrated; plugin/MCP/app/integration/open-source inventories are honestly
+reported as not configured/not checked; workshop code remains built-in declarative transforms;
+UI automated dispatcher coverage plus launch smoke only, not full manual GUI session; Laya/Tev1
+not run; no release, no CORE.UX. Hosted CI and merge: to be recorded after PR verification.
+
+
 # 2026-12-31 — Milestone KIT.2 handoff (Capability routing, responsible fallback and missing-tool commissioning)
 
 **Goal.** Add deterministic provider-neutral capability routing and privacy-preserving fallback

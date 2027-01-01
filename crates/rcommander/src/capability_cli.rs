@@ -343,6 +343,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         });
     }
     if operation == CapabilityTaskOperation::WorkshopConsent {
+        let workshop_id = request.workshop_id.clone().unwrap_or_default();
+        let scope_digest = service
+            .workshop_scope_digest(&auth, &workshop_id)
+            .ok()
+            .flatten();
         request.consent = Some(WorkshopConsent {
             accepted: options.accept_scope,
             scope_accepted: options.accept_scope,
@@ -352,6 +357,7 @@ pub fn run(args: &[String]) -> Option<i32> {
                 .unwrap_or_else(|| "owner".into()),
             accepted_at: now(),
             note: options.reason.clone(),
+            scope_digest,
         });
     }
     match service.execute(&auth, &request, now()) {

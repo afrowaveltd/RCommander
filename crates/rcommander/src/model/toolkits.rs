@@ -48,8 +48,19 @@ pub(crate) fn unix_now() -> i64 {
 
 impl Model {
     pub fn toolkit_catalogue(&self) -> ToolkitCatalogue {
-        let mut catalogue =
-            ToolkitCatalogue::runtime_default().with_records(self.catalogue_records());
+        let mut records = self.catalogue_records();
+        if let Some(store) = &self.durable_task_store {
+            let profile_id = profile_identity(&self.config_dir());
+            if let Ok(registered) = rc_runtime::capability_workshop::registered_capability_records(
+                store,
+                &profile_id,
+                "owner",
+                None,
+            ) {
+                records.extend(registered);
+            }
+        }
+        let mut catalogue = ToolkitCatalogue::runtime_default().with_records(records);
         let project = self.toolkit.project_path.trim();
         if !project.is_empty() {
             let path = std::path::PathBuf::from(project);
