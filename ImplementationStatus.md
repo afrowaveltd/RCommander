@@ -1,3 +1,61 @@
+## 2027-01-01 — CORE.UX.2 durable copy and move recovery
+
+Implemented on `feat/core-ux-2` from `main` `966b9bd6` in two reviewable commits: `66dfc0b0`
+shared operation-layer safety fixes and `a5cd13ee` durable queue/runtime/model/GUI/locales/tests.
+Report, confirmed findings, recovery guarantees, benchmark notes and parity gaps are in
+[Docs/COREUX2-2027-01-01.md](Docs/COREUX2-2027-01-01.md). Summary:
+
+- **Shared safety fixes**: no-clobber publication for create/rename, staged replacement with
+  backup/restore, full verification read-back, exact byte/file accounting, genuine cross-device
+  fallback via `same_volume_move`, source cleanup only after verified publication, incomplete source
+  trees preserved (skipped/unreadable/new children), append never replayed blindly, `Paused`
+  cancellation state. Focused ops regressions cover nested failures, exact totals, corrupt output,
+  failed publication, append failure, skipped-child moves, cleanup failure and same-file refusal.
+- **Durable queue**: schema v20 sealed jobs/items in the profile database; one planning/execution
+  path for foreground, background, API and CLI callers; workers off the GUI thread; continuation
+  past recoverable per-item failures including nested siblings; bounded retries/backoff; locked
+  item does not monopolise others; stop-on-error option; prompt pause on destination loss, full
+  space and suspected media failure while independent healthy jobs finish; pause/resume/cancel,
+  priority 0–9, configurable rate limit, Stopping vs observed Stopped, stale/denied cancellation
+  refused; grouped exceptions with paths, attempts, actions taken and remaining; bulk retry/skip/
+  rename/approve replacement without rerunning successes; completed history review; atomic
+  revision-checked resume claim prevents concurrent duplicate workers; destination identity
+  combines volume and directory identity; source/target/current permissions/optional Order revision
+  revalidated; changed target invalidates overwrite approval; same-file/inside-source refused;
+  crash after publication before source removal recovered without a second copy; cleanup failure
+  reports both copies remain.
+- **GUI/locales**: F5/F6 dialog options (overwrite modes, verify, preserve times, stop-on-error,
+  priority, rate limit, foreground/background choice), foreground opens manager off UI thread,
+  background stays unobtrusive, closing views never cancels; manager pause/resume/stop/dismiss,
+  priority/rate controls, grouped exceptions and bulk actions, completed results. EN/CS/AR keys in
+  both locale trees (byte-identical, parity tests pass). AI remains optional; existing background
+  delete path preserved.
+- **Benchmarks (disposable C:/E: data, warm OS page cache, dev profile)**: 64 MiB same-volume
+  baseline no-verify 931.9 MiB/s vs queue 962.2 MiB/s; queue verify-on 707.9 MiB/s; 1000×4 KiB
+  baseline 510 files/s vs queue 243 files/s; cross-device E:→C: 976.4 MiB/s. HDD/USB/network and
+  physically substituted volume were unavailable; simulated honestly.
+- **Verification (final code)**: Windows 11, stable Rust 1.99, isolated temporary profiles, `--offline --locked`:
+  - `cargo fmt --all --check` — exit 0.
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` — exit 0.
+  - `cargo test --offline --locked --workspace` — exit 0: 101 suites, 5 015 passed, 0 failed,
+    46 ignored (45 existing + 1 new ignored benchmark).
+  - `cargo test --offline --locked --workspace --all-targets` — exit 0: 87 suites, 4 992 passed,
+    0 failed, 46 ignored.
+  - `cargo check --offline --locked --workspace --target x86_64-pc-windows-gnu` — exit 0 (1m50s).
+  - `cargo build --offline --locked --workspace --release` — exit 0 (7m09s).
+  - Focused: `rc-runtime file_transfers::tests` 16 passed, 1 ignored benchmark (plus 1 separate
+    manual benchmark run passed); `core_ux_acceptance` 2/2; `native_workflow` 4/4;
+    `no_ai_file_manager` 9/9; `i18n_keys` 7/7; both locale trees byte-identical; model
+    background transfer tests 4/4; model failing-background test 1/1; existing
+    `ui::transfer_window` tests pass.
+  - Release GUI startup smoke: answered: process alive and Responding, title `RCommander - C:/Users/mukwano | C:/Users/mukwano`, isolated profile created `session.sqlite3`, `settings.toml`, household/recovery files; no manual button click-through performed
+- **Outstanding boundaries**: resume granularity per item (incomplete file restarts from zero); a
+  narrow crash after publication before the success record surfaces collision/target-changed review
+  rather than duplicate/blind overwrite; partial enumeration retry re-plans after directory becomes
+  readable; hardware disconnect/USB/network/HDD benchmarks unavailable; no new standalone CLI/MCP
+  queue commands (recorded for remaining global parity audit); CORE.UX.1 review items, WOPS.1–5,
+  remote preview transport and AI memory diagnostics remain separate. CORE.UX is not complete.
+
 ## 2027-01-01 — Workplace recovery planning and CORE.UX.1 evidence review
 
 **Planned only.** [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) adds WOPS.1–5.

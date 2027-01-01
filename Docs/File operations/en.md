@@ -6,20 +6,77 @@
 the target panel — you can type another path. Options in the dialog:
 
 - **preserve times** — keep the original modification time,
-- **verify** — re-read the written data and compare it with the source,
-- **overwrite mode** — replace, skip, rename the new file automatically, or stop
-  with an error for each existing file,
-- **background** — run the transfer in the background queue so the panels stay
-  usable.
+- **verify** — re-read the written data and compare it with the source; a mismatch
+  is reported and the previous destination is preserved,
+- **overwrite mode** — ask/fail on collision, replace, skip, rename the new file
+  automatically, or append (append is never replayed blindly after a crash),
+- **stop on error** — stop after the first failed item instead of continuing
+  independent files (off by default),
+- **priority** (0–9) and **rate limit** (MiB/s, blank = unlimited),
+- **background** — queue the transfer without opening the progress manager. The
+  foreground choice also runs on a worker thread and opens the manager immediately.
 
 A move inside the same file system is a rename and takes no time; across
-filesystems the data is copied and the source removed afterwards.
+filesystems the data is copied, verified and only then is the source removed. A
+source is never deleted after a partial failure, a skipped descendant, an
+unreadable child or a cleanup error. If cleanup fails the job states explicitly
+that both copies remain and keeps the source in place.
+
+All file operations work with AI disabled and do not depend on a model, provider
+or running Order.
+
+## Failures, retries and grouped exceptions
+
+A recoverable per-item failure (for example a locked file) does not stop healthy
+siblings. Each item gets a bounded number of attempts with backoff and an explicit
+end. Pausing happens promptly when the destination disappears, free space is
+exhausted or a media error is suspected; other jobs to healthy destinations keep
+running. A locked item cannot monopolise a worker.
+
+The transfer manager groups exceptions by cause and shows affected paths, attempt
+counts, what was already done (published / source removed / job-owned temporary
+data) and what remains. Ordinary buttons offer retry failed items, skip, rename or
+approve a replacement within the reviewed scope. Successful items are never
+re-run. Failed directory enumerations are re-enumerated when retried.
+
+## Cancelling and pausing
+
+Every worker checks cancellation between chunks. Requesting stop first records the
+job as *Stopping*; the manager distinguishes that request from the worker's
+observed *Stopped* outcome. A stale or unauthorised cancellation is refused and
+does not signal a worker. Cancelling during an overwrite restores the previous
+destination. Closing a view or the manager never cancels work.
+
+## Background transfers
+
+Tick *background* in the copy/move dialog (or set it as the default under
+*Configuration → Options*) and the transfer runs on a worker thread: the panels
+stay usable, the status bar shows aggregate progress with the file currently being
+written, and *Cancel* stops the job.
+
+The job queue is durable in the profile database. Jobs and items keep their exact
+paths, chosen options, collision decisions, attempts, progress and publication
+evidence. Before resuming, source and destination identities are revalidated;
+a changed source, changed target, replaced directory or substituted volume is
+surfaced for an explicit decision instead of being written blindly.
+
+## Restart, crashes and moves
+
+After a restart, running jobs are marked *Paused (interrupted)* and require an
+explicit resume. A single incomplete file restarts from zero. If a destination
+was published but the source could not be removed, the job keeps the publication
+marker: retrying completes only the cleanup without copying the file again, and
+never deletes the source on uncertain evidence. If the destination changed after
+approval, the previous overwrite approval is invalidated.
+
+A different profile or a revoked caller cannot inspect, resume or cancel a job.
 
 ## Delete
 
 `F8` deletes to the platform recycle bin when available and to the trash setting
 is enabled, `Shift+F8` deletes permanently. Both ask for confirmation unless you
-turn the confirmation off in the options.
+turn the confirmation off in the options. Background delete keeps its existing
+worker path.
 
 ## Create and rename
 
@@ -35,19 +92,6 @@ Linux, the unix permission bits. `Ctrl+Z` edits the file comment, which is
 stored in the `descript.ion` file of the directory and therefore travels with
 your files.
 
-## Cancelling
-
-Every long operation shows progress and can be cancelled; the partial result
-stays on disk and the status line reports what was completed.
-
-## Background transfers
-
-Tick *background* in the copy/move dialog (or set it as the default under
-*Configuration → Options*) and the transfer runs on a worker thread: the panels
-stay usable, the status bar shows aggregate progress with the file currently being
-written, and *Cancel* stops the job. Every job checks a cancellation token between
-chunks, so stopping is immediate and the partial result stays on disk.
-
 ## Drag and drop
 
 Files dragged from another application (a desktop file manager, an archive tool, a
@@ -60,11 +104,25 @@ Existing names are **never overwritten** by a drop: the incoming file is stored 
 
 ## The background transfer manager
 
-*Commands → Background Transfer* opens a window listing every running job with its
-own progress bar, the file being written, the number of completed files and a `×`
-button that cancels just that job; the button in the header cancels all of them.
-The window stays usable while transfers run, so you can start a second copy and
-watch both.
+*Commands → Background Transfer* opens a window listing active, paused, stopped and
+partial jobs with progress, state, option summary, priority and rate-limit
+controls, and a grouped exceptions panel. Pause, resume, stop and dismiss are
+available per job. Completed results stay in the manager for review until
+dismissed; dismissing only hides them from the window, while durable evidence is
+kept in the profile database.
 
 The status bar shows the aggregate progress of all jobs with a single cancel
 button, which is enough for the common case of one transfer at a time.
+
+## Limitations and recovery boundaries
+
+- Resume granularity is per item: an interrupted file copy restarts that file from
+  zero; completed items are not repeated. A narrow crash after a file was published
+  but before its success record was saved surfaces a collision for review instead
+  of duplicating or blindly overwriting it (approve replacement or skip/rename).
+- Real same-volume and cross-device (C:/E:) moves are covered; actual USB removal,
+  network loss and a physically substituted second volume were simulated with
+  deterministic fault injection and identity substitution because that hardware
+  was not attached in the verification environment.
+- Overwrite/collision handling depends on the filesystem honouring no-clobber
+  publication; on Windows NTFS and Unix filesystems this is tested with real files.
