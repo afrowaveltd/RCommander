@@ -2178,7 +2178,7 @@ fn lock_directory(path: &Path) -> fs::File {
 #[cfg(unix)]
 fn lock_directory(path: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
     path.to_path_buf()
 }
 
