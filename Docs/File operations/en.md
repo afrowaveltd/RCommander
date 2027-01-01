@@ -150,3 +150,13 @@ button, which is enough for the common case of one transfer at a time.
   was not attached in the verification environment.
 - Overwrite/collision handling depends on the filesystem honouring no-clobber
   publication; on Windows NTFS and Unix filesystems this is tested with real files.
+- Concurrent changes at the last operation are handled with identity-bound claims
+  and no-replace renames: if an editor saves a new version under the source name
+  while RC is removing it, the new version survives at the source (or is reported
+  at its preserved private path if the name is occupied) while the published
+  version stays at the destination. A competing file created at the destination
+  during publication, rollback or recovery is never overwritten; the previous
+  destination backup is preserved and reported. MCP copy/move reports the exact
+  submitted job's counts and errors. Atomic-save editors are covered; an in-place
+  writer through an already-open handle and filesystems without no-replace support
+  have the documented limits in the CORE.UX.2 concurrent-last-operation report.

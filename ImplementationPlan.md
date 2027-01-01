@@ -17188,6 +17188,21 @@ workers; off-thread F5/F6 planning/persistence; priority honestly documented as 
 recorded; legacy v20 conservative reconciliation. AI remains optional. No release or external
 publication. Remaining CORE.UX slices and WOPS.1–5 stay separate; CORE.UX is not complete.
 
+#### 2027-01-01 — CORE.UX.2 concurrent changes at the last filesystem operation (implemented)
+
+Focused follow-up per [Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md](Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md):
+identity-bound exclusive same-directory cleanup claims with persisted schema v22 journal field
+`cleanup_claim_path`; verification of the object actually claimed against the source snapshot and
+published counterpart before removal; safe restoration or private-path preservation with reported
+locations for same-name replacement, changed/missing destination, conflict and restart; no-replace
+publication, rollback, same-volume move and startup restore using Linux `renameat2(RENAME_NOREPLACE)`,
+Windows `MoveFileExW` without replace and documented file/symlink fallback; deterministic
+after-final-check and before-restore barriers; MCP `HostBridge::copy` binds its result to the
+exact submitted job returned by the service wait and releases the shared model lock while waiting
+so the UI and cancellation remain usable. AI remains optional. Remaining CORE.UX slices, scheduling,
+new adapters, broad parity, performance tuning, AI diagnostics and WOPS.1–5 stay separate; CORE.UX
+is not complete.
+
 ## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
 
 [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,

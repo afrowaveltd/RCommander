@@ -1,3 +1,57 @@
+# 2027-01-01 — CORE.UX.2 concurrent changes at the last operation handoff
+
+**Goal.** Address the three focused follow-up cases after PR #112 / `ed453486`: a same-name
+editor save at source cleanup must survive with both versions reported; a late destination at
+publication, rollback or startup restore must survive without overwriting competitors; MCP copy
+must bind its result to the exact submitted job without holding the model lock across the wait.
+
+**Branch / commits.** `feat/core-ux-2-concurrent-last-op` from `main` `84d50fb0` (PR #112
+merged at `ed453486`): `a02b1a25` `fix(coreux): preserve concurrent changes at last filesystem
+operation` plus accompanying documentation commit. Preserved untracked files
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` remain untouched.
+
+**Changed files.** `crates/rc-core/src/ops.rs` (no-replace rename/restore helpers, exclusive
+cleanup claim primitive and verification/restoration, deterministic barriers, shared walker
+claim use, ops regression test); `crates/rc-runtime/src/file_transfers.rs` + `tests.rs` (schema
+v22 `cleanup_claim_path` journal, claim reconciliation on startup/resume, destination evidence
+required during source cleanup, bounded walker claim journaling, restore no-replace,
+concurrency regression tests); `crates/rc-runtime/src/session_store.rs` + `mailbox/tests.rs`
+(schema 22); `crates/rcommander/src/model/{file_transfers.rs,mod.rs}` (external transfer prepare/
+finish helpers, test refresh-failure seam); `crates/rcommander/src/agent_host.rs` (MCP job-bound
+result, model lock released during wait, four new regression tests); both EN/CS user help pages;
+`Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md`, plan, status, handoff.
+
+**Key decisions.** Identity-bound claims and no-replace renames instead of check-then-delete or
+check-then-rename; private claim path persisted before claiming and reconciled before any cleanup;
+destination evidence rechecked after the cleanup hook and against captured counterpart identity;
+restores never overwrite an occupied path and preserve competing data plus backup; MCP result is
+the exact `FileTransferJob` returned by the service wait, not inferred from list order/max id;
+caller owner authorization reused unchanged; AI remains optional and off in tests. New messages
+reuse existing localized failure codes; no new locale keys. Limits: atomic-save editors covered,
+in-place open-handle writers and platforms without no-replace support documented; hard-link
+file/symlink fallback is not a single atomic unlink; directory no-replace fallback unsupported;
+deterministic hooks/faults simulate crash boundaries, not real process kill/power loss/hardware.
+
+**Verification.** Local gates on commit `a02b1a25` (Windows 11, isolated profiles, `--offline --locked`):
+fmt exit 0; strict workspace all-targets clippy exit 0; workspace tests exit 0 (101 suites,
+5 049 passed, 0 failed, 46 ignored); all-targets exit 0 (87 suites, 5 026 passed, 0 failed,
+46 ignored); Windows GNU cross-check exit 0 (1m51s); release build exit 0 (7m17s); EN/CS/AR
+locale trees byte-identical. Focused `rc-runtime file_transfers::tests` 43 passed + 1 ignored
+benchmark; `rc-core --lib` 1 061 passed + 4 ignored; `agent_host::tests::mcp_` 5 passed; model
+tests 133 passed in the workspace run. Deterministic hooks/faults simulate crash/restart
+boundaries; no real OS kill/power loss/hardware test. Hosted CI/PR/merge evidence is recorded
+in status/report after delivery.
+
+**Known risks / unverified.** No real OS process termination, power-loss or USB/network/HDD
+hardware test; no new hardware benchmarks. Directory entries themselves use empty-directory
+`remove_dir` (a new child fails removal and is retained) rather than the file claim primitive.
+MCP still exposes the existing overwrite subset; standalone CLI copy/move and broad parity remain
+separate. CORE.UX.1 review items, WOPS.1–5, remote preview transport, global parity audit and AI
+memory diagnostics remain separate; CORE.UX is not complete.
+
+**Next recommended step.** Review the focused report and hosted CI results on the final PR head,
+then continue the remaining CORE.UX slices without declaring CORE.UX complete.
+
 # 2027-01-01 — CORE.UX.2 follow-up handoff (protect the last good copy)
 
 **Goal.** Harden the shared copy/move path against recovery and concurrency risks from the owner

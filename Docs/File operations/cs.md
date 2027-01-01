@@ -60,6 +60,16 @@ záložní cestu s výhradním vytvořením cíle a proudovým zápisem z příp
 během tohoto zápisu může zanechat částečný vyhrazený cíl; obnova ohlásí konflikt
 a zdroj/přípravek zachová bez přepsání cizího souboru.
 
+Souběžné změny při poslední operaci se řeší vazbou na identitu a rename bez
+přepsání: pokud editor uloží novou verzi pod jménem zdroje právě během jeho
+odstraňování, nová verze zůstane na zdroji (nebo se ohlásí na zachované soukromé
+cestě, je-li jméno obsazené), zatímco publikovaná verze zůstane v cíli. Cizí
+soubor vytvořený v cíli během publikace, vrácení nebo obnovy se nikdy nepřepíše;
+předchozí záloha cíle se zachová a ohlásí. MCP copy/move hlásí počty a chyby
+přesně podle zadané úlohy. Pokryti jsou editory ukládající atomicky; zápis do
+už otevřeného handle a systémy bez podpory no-replace mají limity popsané ve
+zprávě CORE.UX.2 concurrent-last-operation.
+
 Priorita (0–9) je zatím jen řazení v seznamu, dokud nepřibude plánovač s omezenou
 kapacitou. Samostatné CLI nemá příkaz pro kopírování/přesun; MCP copy/move umí jen
 přepis (bez ověření, priority, limitu rychlosti, zastavení při chybě, pauzy a

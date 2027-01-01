@@ -1,3 +1,52 @@
+## 2027-01-01 — CORE.UX.2 concurrent changes at the last filesystem operation
+
+Implemented on short-lived branch `feat/core-ux-2-concurrent-last-op` from `main` `84d50fb0`
+(PR #112 merged at `ed453486`) in commit `a02b1a25` plus the accompanying documentation commit.
+Report, reproduced findings, fixes, proving tests and limits:
+[Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md](Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md).
+Summary:
+
+- **Same-source replacement**: shared `ops::remove_verified_file_object` uses an exclusive
+  same-directory claim rename (Linux `renameat2(RENAME_NOREPLACE)`, Windows `MoveFileExW` without
+  replace, file/symlink hard-link fallback where unsupported) and re-verifies the claimed object's
+  identity/kind/length/mtime and published counterpart content before removing the private name.
+  Mismatch, changed/missing destination or cancellation restores the claimed object with a
+  no-replace rename, or preserves it at the private path if the source name is occupied; source
+  and destination locations are reported. Schema v22 adds `cleanup_claim_path`; startup and
+  resume reconciliation inspect a persisted claim before deleting anything, including a newer
+  source version at the original name. Single-file cleanup requires valid destination evidence
+  even while the source exists. The shared rc-core walker uses the same claim primitive. Empty
+  directories are removed only when empty; directories are never recursively deleted.
+- **Late destination at publication/rollback/restore**: test-only
+  `PublicationPoint::AfterFinalExistenceCheck` and `BeforeRestoreRename`; all publication,
+  backup, same-volume move and restore renames use `rename_no_replace` / 
+  `restore_backup_no_replace`. Competing files created at the mutation boundary survive;
+  previous destination backups, unpublished sources and competing destination data are
+  preserved and reported (`publication_rollback_failed`, `recovery_conflict`, `target_changed`).
+  Startup recovery restores a proven backup only when the original path is free. Legacy v20,
+  hard-link-disabled, Append and rollback-failure cases retained.
+- **MCP exact job binding**: `HostBridge::copy` snapshots its request/owner/service under a brief
+  model lock, creates/starts/waits for its exact job id outside the lock and derives counts/errors
+  directly from the finished `FileTransferJob` returned by the service wait. Later queued or
+  failed jobs, failed model refresh and UI/cancellation lock availability are covered; caller
+  permissions unchanged.
+- **No new error-code keys**: new messages use existing localized codes
+  (`source_changed_after_publish`, `verification_failed`, `both_copies_remain`,
+  `recovery_conflict`, `recovery_uncertain`, `publication_rollback_failed`, `target_changed`);
+  both EN/CS/AR locale trees remain byte-identical. User help updated in EN/CS; no new GUI
+  controls, adapters, scheduling, performance tuning, AI diagnostics, release or external
+  publication. CORE.UX is not declared complete.
+
+- **Verification (local, commit `a02b1a25`)**: fmt exit 0; strict workspace all-targets clippy
+  exit 0; workspace tests exit 0 (101 suites, 5 049 passed, 0 failed, 46 ignored); all-targets
+  exit 0 (87 suites, 5 026 passed, 0 failed, 46 ignored); Windows GNU cross-check exit 0
+  (1m51s); release build exit 0 (7m17s); locale trees byte-identical; focused
+  `file_transfers::tests` 43 passed + 1 ignored benchmark, `rc-core --lib` 1 061 passed, MCP
+  agent tests 5 passed, model tests included green. Hooks/faults simulate crash boundaries and
+  state reload; no real OS kill, power loss or hardware test; no release, paid inference, model
+  download or external publication. Hosted CI/PR/merge evidence is recorded below after
+  delivery.
+
 ## 2027-01-01 — CORE.UX.2 follow-up: protect the last good copy
 
 Implemented on short-lived branch `feat/core-ux-2-followup` from `main` `f203663d` in commits
