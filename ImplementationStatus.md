@@ -1,3 +1,21 @@
+## 2027-01-01 — Workplace recovery planning and CORE.UX.1 evidence review
+
+**Planned only.** [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) adds WOPS.1–5.
+No runtime changes, new grants, policy deployment or benchmark results. The existing
+CORE.UX scope and order of delivery are unchanged.
+
+**Independent source and CI review.** [PR #110](https://github.com/afrowaveltd/RCommander/pull/110)
+merged as `2e5dc09f`. Its Git tree matches head `03f78a0c` (`82cc30ef`).
+[Run 53142973250](https://github.com/afrowaveltd/RCommander/actions/runs/53142973250)
+passed Linux workspace and Windows authentication guard. Live SFTP, snapshots and
+Windows test build were skipped. See [review and remaining checks](Docs/COREUX1-2027-01-01.md)
+for the four actual operations, cancellation ordering, consent and integration boundaries.
+The preceding CI evidence applies to CORE.UX.1 only.
+
+**Documentation checks:** compare original Git blob IDs, run `git diff --cached --check`,
+verify new relative links and cross-check the five roadmap IDs and historical entries.
+No Rust or GUI tests rerun for this documentation-only update.
+
 ## 2027-01-01 — CORE.UX.1 first slice (working side by side) and KIT.2 follow-up corrections
 
 Implemented on branch `feat/core-ux-1` from `main` `3efe97c4` (commits `722a640d`, `a3b39076`); details, architecture, parity and

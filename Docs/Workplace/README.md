@@ -218,3 +218,10 @@ through the existing broker, reviewed existing-solution proposals and consent-ga
 Tasks whose verified tools are registered and rediscovered through the ordinary KIT.1 toolkit
 catalogue. Distribution scopes Personal/Project/Household/Public are isolated; nothing is
 published externally.
+
+## Workplace operations and recovery (planned, 1 January 2027)
+
+[Agent recovery and operating policies](AgentRecoveryAndPolicies-2027-01-01.md)
+covers finite asynchronous Tasks, scoped Soft Reset, emergency control and QA Supervisor
+assistance. Agents will design multiple policies and five different workloads, then compare
+every policy on every workload. See WOPS.1–5 in the [implementation plan](../../ImplementationPlan.md).

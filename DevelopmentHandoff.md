@@ -1,3 +1,19 @@
+# 2027-01-01 — Workplace operations backlog and CORE.UX.1 review
+
+[PR #110](https://github.com/afrowaveltd/RCommander/pull/110) is on main at `2e5dc09f`.
+[Hosted run 53142973250](https://github.com/afrowaveltd/RCommander/actions/runs/53142973250)
+passed the two required jobs on `03f78a0c` with the same tree. Scope and evidence boundaries
+are in the [CORE.UX.1 review](Docs/COREUX1-2027-01-01.md). The next planned CORE.UX slice remains
+durable copy/move recovery with revalidation, locked files, collisions, restart and disconnect.
+
+**New planning only.** [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) and the WOPS.1–5
+entries in the plan capture the owner's agreements. Start future work with controlled-clock
+lifetime tests and an independent database Task that commits after its caller resets.
+Reuse the existing scheduler, events, continuation and context owners. Resolve cancellation
+ordering before delegating stop, and bind preview consent to the reviewed selection and
+destination before remote delivery. Do not equate computed pause decisions with scheduler
+enforcement. No policy experiments, paid calls, release or implementation in this update.
+
 # 2027-01-01 — CORE.UX.1 first slice handoff (working side by side)
 
 **Goal.** Execute the first implementation slice of CORE.UX from

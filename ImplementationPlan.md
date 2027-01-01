@@ -17154,3 +17154,21 @@ Schema v19 additive tables; no release, no paid inference, no model downloads, n
 publication. Durable copy/move recovery, remaining global human/agent parity audit, on-demand local
 AI memory diagnostics and a declared experience-level settings surface remain for subsequent
 dedicated slices; CORE.UX is not complete.
+
+## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
+
+[Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,
+existing runtime owners, safeguards and acceptance cases. These are additive follow-ups
+to 2E, P2, ORD.3 and Phase 25. Preserve the current delivery order, prior evidence and
+outstanding CORE.UX work. The proposed policy variants and workloads belong to the agents.
+
+| ID | Contract | Acceptance |
+| --- | --- | --- |
+| WOPS.1 | Finite Task lifetimes, independent heartbeat, measurable progress and operation budgets | A loop sending heartbeats still expires. A slow healthy job remains eligible. A broken dependency fails with its cause. Reconcile uncertain effects. |
+| WOPS.2 | Durable completion as Priority work for a free-to-work requester, scoped takeover and linked recovery | A database commit survives caller reset. Two handlers, duplicate delivery, later edits and restart cause no duplicate write or blind undo. |
+| WOPS.3 | Scoped Soft Reset with Continue or Retry, bounded safe points, immediate LocalEmergency and system Emergency | Interrupt a non-yielding model independently of its queue. Fence stale actions, preserve independent Tasks and report what actually stopped. |
+| WOPS.4 | Delegated QA Supervisor rounds, help on request and initiator responsibility | Distinguish slow, idle, dependent and looping work. Route unresolved effects to the initiator and handle revocation without extra authority. |
+| WOPS.5 | Agents propose, discuss, version and compare interchangeable operating policies | Run each proposal and the baseline on the same five agent-designed workloads. Publish evidence per workload, including recovery costs, dissent and blocked cases. |
+
+Start with WOPS.1 and WOPS.2 before scoped recovery, delegation and comparative trials.
+Policy selection must never bypass the broker or make an optional agent a dependency of file management.
