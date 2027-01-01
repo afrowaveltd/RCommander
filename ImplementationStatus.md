@@ -22887,5 +22887,15 @@ Implemented:
   unauthorized Order preflight), separate-process CLI capability acceptance test, production
   provider-request measurement test, fresh benchmark test and extended toolkit metric/benchmark
   assertions, existing i18n key parity. Validation for delivery: Windows 11, stable Rust 1.99, isolated temporary profiles: `cargo fmt --all --check` exit 0; `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` exit 0; `cargo test --offline --locked --workspace` exit 0 (100 suites, 4 956 passed, 0 failed, 45 ignored, including doc tests); `cargo test --offline --workspace --all-targets` exit 0 (86 suites, 4 933 passed, 0 failed, 45 ignored); Windows GNU cross-check `cargo check --offline --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0; `cargo build --offline --locked --workspace --release` exit 0 (8m33s). Focused on final tree: capability_routing 11/11, toolkits 7/7, external capability task 1/1, capability_cli 1/1, i18n_keys 7/7, migration 1/1; provider-request measurement test passed (baseline 16 505 B / ~4 127 tokens; empty 3 143 B / ~786; five selected 6 018 B / ~1 505; eight selected 7 743 B / ~1 936)..
-- Hosted CI and merge: __DELIVERY_PENDING__. No release published. Laya/Tev1 measurements not
-  run/downloaded.
+- Hosted CI and merge: PR #108 (`feat/kit2-capability-routing`, PR head `d91fde14`) passed hosted
+  Quality gates run 53054573542 (Linux workspace success; Windows authentication guard success;
+  optional real SFTP, headless snapshots and Windows test-build jobs skipped as opt-in). Earlier
+  attempts 53036500055/53038028788/53044389569 failed or were cancelled: Linux exposed a scheduling
+  race in the existing ORD.2 concurrent document-initialization test (baseline sampled after workers
+  started, and an adopted-artifact interleaving emitted document_adopted instead of
+  document_initialized); fixed the test baseline and initialization/adoption event counting in
+  commits 6c979dc7 and aea97db7. Runs 53038028788/53044389569/53049071137 timed out at the previous
+  40/45-minute job limits after the expanded KIT.2 suite; timeout-minutes raised to 50 (Linux) and
+  60 (Windows authentication guard) in commit d91fde14 without weakening any check. PR verified and
+  squash-merged into main at d76e3621; remote and local feature branches cleaned up. No release
+  published. Laya/Tev1 measurements not run/downloaded.

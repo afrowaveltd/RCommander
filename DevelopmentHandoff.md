@@ -32,7 +32,10 @@ public distribution is explicit metadata only and never external publication.
 general MT engine); Argos/LibreTranslate/AfuTrans/colleague integrations are not installed or
 integrated; public distribution is profile-local only; no Laya/Tev1 measurements, no paid/cloud
 inference, no release publish. Workspace UI has compile/localization coverage; no new pixel
-snapshot or manual GUI session. Hosted CI: __DELIVERY_PENDING__.
+snapshot or manual GUI session. Hosted CI: PR #108 passed Quality gates run 53054573542 on head `d91fde14` (Linux workspace and
+Windows authentication guard success; optional real SFTP, snapshots and Windows test-build skipped
+as opt-in); squash-merged at `d76e3621`. Earlier failures/timeouts, the ORD.2 test scheduling race
+fix and the job-timeout extension (50/60 minutes) are recorded in ImplementationStatus.md.
 
 **Next recommended step.** Owner review of the Workplace Capability panel and localization,
 then the owner's next approved Token House slice; do not begin CORE.UX or publish a release
