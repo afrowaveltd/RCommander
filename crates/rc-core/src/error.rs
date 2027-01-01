@@ -24,6 +24,9 @@ pub enum CoreError {
     #[error("operation cancelled")]
     Cancelled,
 
+    #[error("operation paused")]
+    Paused,
+
     #[error("{0}")]
     Invalid(String),
 
@@ -46,6 +49,10 @@ impl CoreError {
     /// True when the failure is a cancellation rather than a real error.
     pub fn is_cancelled(&self) -> bool {
         matches!(self, CoreError::Cancelled)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        matches!(self, CoreError::Paused)
     }
 }
 
