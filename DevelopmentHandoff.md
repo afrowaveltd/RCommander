@@ -44,7 +44,9 @@ alive, title `RCommander - …`, isolated profile created; no manual click-throu
 colleague not integrated; plugin/MCP/app/integration/open-source inventories are honestly
 reported as not configured/not checked; workshop code remains built-in declarative transforms;
 UI automated dispatcher coverage plus launch smoke only, not full manual GUI session; Laya/Tev1
-not run; no release, no CORE.UX. Hosted CI and merge: to be recorded after PR verification.
+not run; no release, no CORE.UX. Hosted CI and merge: PR #109 passed Quality gates run 53070135944 on head `7ef40ccc`
+(Linux workspace and Windows authentication guard success; optional SFTP, snapshots and Windows
+test-build skipped as opt-in); squash-merged into main at `90280304`; feature branch cleaned up.
 
 
 # 2026-12-31 — Milestone KIT.2 handoff (Capability routing, responsible fallback and missing-tool commissioning)

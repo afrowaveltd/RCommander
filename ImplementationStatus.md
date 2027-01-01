@@ -22949,5 +22949,8 @@ Fresh benchmark rerun: exact binding 2 cases/1.0 accuracy, family coverage 0.916
 multi-capability 0.5, incorrect effect class 0, clarification option cases 1/1.0, mean latency
 1,127 µs. Late-catalogue selection measured at indices 100/500/995 (all explicit, 4,098/3,582/
 3,432 µs). Native release GUI launch smoke: process alive, window title `RCommander - …`,
-isolated profile created; no interactive click-through was performed. Hosted CI and merge are
-recorded after PR verification; no release published, no CORE.UX work, no Laya/Tev1 measurements.
+isolated profile created; no interactive click-through was performed. Hosted Quality gates run 53070135944 on PR #109 head `7ef40ccc` passed
+(Linux workspace and Windows authentication guard success; optional real SFTP, headless snapshots
+and Windows test-build skipped as opt-in); PR #109 squash-merged into main at `90280304`, remote
+and local feature branches cleaned up. No release published, no CORE.UX work, no Laya/Tev1
+measurements.
