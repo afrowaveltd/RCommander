@@ -1,3 +1,25 @@
+## 2027-01-01 — CORE.UX.2 hosted CI, merge and main verification
+
+[PR #111](https://github.com/afrowaveltd/RCommander/pull/111) final head `7c215e3f` passed hosted
+Quality gates [run 53179036375](https://github.com/afrowaveltd/RCommander/actions/runs/53179036375)
+(Linux workspace success; Windows authentication guard success; optional Real SFTP, Headless UI
+snapshots and Windows downloadable test build skipped as opt-in) and was squash-merged into `main`
+as `880d249d` (`CORE.UX.2: copy and move that survive interruptions (#111)`). Local and remote
+`feat/core-ux-2` deleted; `main` verified at `880d249d` with both preserved untracked files
+(`hermes-backup-2026-12-26-012521-ad77c0a0.zip`, `package-lock.json`) untouched.
+
+The first hosted attempt `53175654251` failed on Linux only in
+`ui_smoke::the_copy_dialog_runs_a_background_transfer_end_to_end` because the durable background
+job now requests repaints past the harness's 16-step settled-UI cap; commit `7c215e3f` steps one
+frame per loop iteration while a background transfer is active (focused local test passed), and
+the clean CI rerun above passed both required jobs. Local verification for the final feature tree
+is recorded in the CORE.UX.2 entry below and in
+[Docs/COREUX2-2027-01-01.md](Docs/COREUX2-2027-01-01.md); after the test-only stepping fix the
+focused `ui_smoke` test passed and hosted CI covered the full final head. No release, paid
+inference, model download or external publication was performed. CORE.UX.1 review items, WOPS.1–5,
+remote preview transport, the remaining global parity audit and AI memory diagnostics remain
+separate; CORE.UX is not complete.
+
 ## 2027-01-01 — CORE.UX.2 durable copy and move recovery
 
 Implemented on `feat/core-ux-2` from `main` `966b9bd6` in two reviewable commits: `66dfc0b0`

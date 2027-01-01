@@ -7,7 +7,9 @@ five end-to-end scenario groups; benchmark before tuning; parity/gap record; PR/
 **Branch / commits.** `feat/core-ux-2` from `main` `966b9bd6`:
 - `66dfc0b0` `fix(fileops): harden shared copy/move publication, verification and cleanup`
 - `a5cd13ee` `feat(coreux): durable resumable copy and move queue with shared foreground, background and API path`
-- documentation commit follows (COREUX2 report, plan/status/handoff, File operations help).
+- `f91c026a` documentation commit (COREUX2 report, plan/status/handoff, File operations help)
+- `7c215e3f` UI smoke test frame-stepping fix for durable background repaint requests.
+- Squash-merged into `main` as `880d249d` (PR #111).
 
 **Changed files / new modules.** `crates/rc-core/src/{ops.rs,error.rs}`;
 `crates/rc-runtime/src/file_transfers.rs` + `file_transfers/tests.rs`, `lib.rs`,
@@ -56,7 +58,17 @@ narrow crash window after file publication before success record surfaces collis
 review; incomplete file restarts from zero; directory enumeration retry re-plans after readable.
 CORE.UX.1 review items remain in Docs/COREUX1-2027-01-01.md.
 
-**Integration / CI.** Hosted CI will run on the pushed `feat/core-ux-2` PR head; the run id, merge commit and post-merge `main` verification are recorded in the post-merge status entry and the closing Czech report (same pattern as CORE.UX.1).
+**Integration / CI.** [PR #111](https://github.com/afrowaveltd/RCommander/pull/111) final head
+`7c215e3f` passed hosted Quality gates
+[run 53179036375](https://github.com/afrowaveltd/RCommander/actions/runs/53179036375) (Linux
+workspace success; Windows authentication guard success; optional Real SFTP, Headless UI snapshots
+and Windows test build skipped as opt-in) and was squash-merged into `main` as `880d249d`.
+`main` was verified at `880d249d`, `git diff feat/core-ux-2 main` was empty before deletion, and
+local/remote `feat/core-ux-2` were deleted. Preserved untracked `hermes-backup-*.zip` and
+`package-lock.json` remain untouched. The first hosted run `53175654251` failed on Linux only in
+`ui_smoke::the_copy_dialog_runs_a_background_transfer_end_to_end` (durable background job requests
+repaints past the 16-step settled harness cap); commit `7c215e3f` steps one frame per loop
+iteration while busy, focused local test passed, and the clean rerun passed both required jobs.
 
 **Next recommended step.** Owner review of the transfer manager screens and a short real-hardware
 optional check (USB removal / HDD / network) if approved; then the remaining CORE.UX slices
