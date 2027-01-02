@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 21;
+pub const SESSION_SCHEMA_VERSION: u32 = 22;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1888,6 +1888,12 @@ CREATE INDEX IF NOT EXISTS idx_file_transfer_items_job
 ALTER TABLE file_transfer_items ADD COLUMN recovery_phase TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE file_transfer_items ADD COLUMN stage_identity TEXT;
 ALTER TABLE file_transfer_items ADD COLUMN published_snapshot TEXT;
+"#,
+    },
+    Migration {
+        version: 22,
+        sql: r#"
+ALTER TABLE file_transfer_items ADD COLUMN cleanup_claim_path TEXT;
 "#,
     },
 ];

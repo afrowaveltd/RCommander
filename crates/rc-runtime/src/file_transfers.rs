@@ -282,6 +282,9 @@ pub struct FileTransferItem {
     pub stage_identity: Option<String>,
     /// Snapshot of the confirmed published destination used to reconcile after a crash.
     pub published_snapshot: Option<String>,
+    /// Persisted private same-directory path used to claim a verified source object immediately
+    /// before removal; recovery inspects it before deleting anything.
+    pub cleanup_claim_path: Option<PathBuf>,
     pub updated_at: i64,
 }
 
@@ -489,6 +492,7 @@ fn reset_item_for_retry(item: &mut FileTransferItem, now: i64) {
     item.source_removed = false;
     item.recovery_phase = "none".into();
     item.published_snapshot = None;
+    item.cleanup_claim_path = None;
     item.stage_path = None;
     item.stage_identity = None;
     item.backup_path = None;
@@ -728,7 +732,7 @@ fn recover_item_state(record: &FileTransferJobRecord, item: &mut FileTransferIte
         if backup_exists {
             if let Some(proven) = proven_backup {
                 if !target_exists {
-                    match std::fs::rename(&proven, &item.target_path) {
+                    match ops::restore_backup_no_replace(&proven, &item.target_path) {
                         Ok(()) => {
                             item.warnings.push(format!(
                                 "restored previous destination from backup {}",
@@ -738,19 +742,30 @@ fn recover_item_state(record: &FileTransferJobRecord, item: &mut FileTransferIte
                             cleanup_owned_stage_item(item);
                             reset_item_for_retry(item, now);
                         }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            item.recovery_phase = "publishing".into();
+                            item.backup_path = Some(proven.clone());
+                            mark_recovery_failure(
+                                item,
+                                "recovery_conflict",
+                                format!(
+                                    "Original path {} became occupied during recovery; competing data preserved there and previous destination preserved at backup {}",
+                                    item.target_path.display(),
+                                    proven.display()
+                                ),
+                                now,
+                            );
+                        }
                         Err(error) => {
                             item.recovery_phase = "publishing".into();
-                            item.backup_path = Some(proven);
+                            item.backup_path = Some(proven.clone());
                             mark_recovery_failure(
                                 item,
                                 "publication_rollback_failed",
                                 format!(
                                     "Could not restore previous destination {} from backup {}: {error}; both preserved",
                                     item.target_path.display(),
-                                    backup
-                                        .as_ref()
-                                        .map(|path| path.display().to_string())
-                                        .unwrap_or_default()
+                                    proven.display()
                                 ),
                                 now,
                             );
@@ -1060,6 +1075,19 @@ impl FileTransferService {
                 let record_for_recovery = record.clone();
                 let mut any_changed = false;
                 for item in &mut items {
+                    let mut claim_failed = false;
+                    if item.cleanup_claim_path.is_some() {
+                        let before = item.clone();
+                        reconcile_cleanup_claim(item, now);
+                        claim_failed = item.state == TransferItemState::Failed;
+                        if *item != before {
+                            any_changed = true;
+                        }
+                        self.persist_item(item)?;
+                    }
+                    if claim_failed {
+                        continue;
+                    }
                     let needs_recovery = matches!(
                         item.state,
                         TransferItemState::Running | TransferItemState::Published
@@ -1258,7 +1286,7 @@ impl FileTransferService {
         let rows = self.inner.store.database().read(|conn| {
             let mut statement = conn
                 .prepare(
-                    "SELECT item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot \
+                    "SELECT item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot, cleanup_claim_path \
                      FROM file_transfer_items WHERE job_id = ?1 ORDER BY seq ASC, item_id ASC",
                 )
                 .map_err(map_sql_error)?;
@@ -1292,6 +1320,7 @@ impl FileTransferService {
                         row.get::<_, String>(22)?,
                         row.get::<_, Option<String>>(23)?,
                         row.get::<_, Option<String>>(24)?,
+                        row.get::<_, Option<String>>(25)?,
                     ))
                 })
                 .map_err(map_sql_error)?;
@@ -1341,6 +1370,7 @@ impl FileTransferService {
                 recovery_phase: row.22,
                 stage_identity: row.23,
                 published_snapshot: row.24,
+                cleanup_claim_path: row.25.map(PathBuf::from),
                 updated_at: row.21,
             });
         }
@@ -1381,7 +1411,7 @@ impl FileTransferService {
         let warnings = serde_json::to_string(&item.warnings).unwrap_or_else(|_| "[]".into());
         self.inner.store.database().write(|tx| {
             tx.execute(
-                "UPDATE file_transfer_items SET state = ?1, attempts = ?2, next_attempt_at = ?3, error_code = ?4, error_message = ?5, stage_path = ?6, backup_path = ?7, published = ?8, source_removed = ?9, target_path = ?10, collision_decision = ?11, source_snapshot = ?12, target_snapshot = ?13, warnings_json = ?14, size_bytes = ?15, updated_at = ?16, recovery_phase = ?19, stage_identity = ?20, published_snapshot = ?21 WHERE job_id = ?17 AND item_id = ?18",
+                "UPDATE file_transfer_items SET state = ?1, attempts = ?2, next_attempt_at = ?3, error_code = ?4, error_message = ?5, stage_path = ?6, backup_path = ?7, published = ?8, source_removed = ?9, target_path = ?10, collision_decision = ?11, source_snapshot = ?12, target_snapshot = ?13, warnings_json = ?14, size_bytes = ?15, updated_at = ?16, recovery_phase = ?19, stage_identity = ?20, published_snapshot = ?21, cleanup_claim_path = ?22 WHERE job_id = ?17 AND item_id = ?18",
                 rusqlite::params![
                     item.state.code(),
                     item.attempts as i64,
@@ -1404,6 +1434,7 @@ impl FileTransferService {
                     item.recovery_phase,
                     item.stage_identity,
                     item.published_snapshot,
+                    item.cleanup_claim_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                 ],
             )
             .map_err(map_sql_error)?;
@@ -1416,8 +1447,8 @@ impl FileTransferService {
         let warnings = serde_json::to_string(&item.warnings).unwrap_or_else(|_| "[]".into());
         self.inner.store.database().write(|tx| {
             tx.execute(
-                "INSERT INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+                "INSERT INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot, cleanup_claim_path) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
                 rusqlite::params![
                     item.job_id as i64,
                     item.item_id as i64,
@@ -1445,6 +1476,7 @@ impl FileTransferService {
                     item.recovery_phase,
                     item.stage_identity,
                     item.published_snapshot,
+                    item.cleanup_claim_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                 ],
             )
             .map_err(map_sql_error)?;
@@ -1605,8 +1637,8 @@ impl FileTransferService {
             for item in &items_clone {
                 let warnings = serde_json::to_string(&item.warnings).unwrap_or_else(|_| "[]".into());
                 tx.execute(
-                    "INSERT INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+                    "INSERT INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot, cleanup_claim_path) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
                     rusqlite::params![
                         assigned_id as i64,
                         item.item_id as i64,
@@ -1634,6 +1666,7 @@ impl FileTransferService {
                         item.recovery_phase,
                         item.stage_identity,
                         item.published_snapshot,
+                        item.cleanup_claim_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                     ],
                 )
                 .map_err(map_sql_error)?;
@@ -1673,6 +1706,7 @@ impl FileTransferService {
                 recovery_phase: "none".into(),
                 stage_identity: None,
                 published_snapshot: None,
+                cleanup_claim_path: None,
                 updated_at: now,
             };
             job.items.push(failed.clone());
@@ -1686,8 +1720,8 @@ impl FileTransferService {
         let warnings = serde_json::to_string(&item.warnings).unwrap_or_else(|_| "[]".into());
         self.inner.store.database().write(|tx| {
             tx.execute(
-                "INSERT OR REPLACE INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+                "INSERT OR REPLACE INTO file_transfer_items(job_id, item_id, seq, source_path, target_path, source_root, item_kind, size_bytes, state, attempts, max_attempts, next_attempt_at, error_code, error_message, stage_path, backup_path, published, source_removed, collision_decision, source_snapshot, target_snapshot, warnings_json, updated_at, recovery_phase, stage_identity, published_snapshot, cleanup_claim_path) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
                 rusqlite::params![
                     item.job_id as i64,
                     item.item_id as i64,
@@ -1715,6 +1749,7 @@ impl FileTransferService {
                     item.recovery_phase,
                     item.stage_identity,
                     item.published_snapshot,
+                    item.cleanup_claim_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                 ],
             )
             .map_err(map_sql_error)?;
@@ -1851,6 +1886,13 @@ impl FileTransferService {
         }
         let now2 = now;
         for item in &mut items {
+            if item.cleanup_claim_path.is_some() {
+                reconcile_cleanup_claim(item, now2);
+                self.persist_item(item)?;
+                if item.state == TransferItemState::Failed {
+                    continue;
+                }
+            }
             if matches!(
                 item.state,
                 TransferItemState::Running | TransferItemState::Published
@@ -2572,6 +2614,7 @@ fn plan_directory(
         recovery_phase: "none".into(),
         stage_identity: None,
         published_snapshot: None,
+        cleanup_claim_path: None,
         updated_at: now,
     });
     let _ = md;
@@ -2671,6 +2714,7 @@ fn plan_file(
         recovery_phase: "none".into(),
         stage_identity: None,
         published_snapshot: None,
+        cleanup_claim_path: None,
         updated_at: now,
     });
 }
@@ -2715,6 +2759,7 @@ fn plan_symlink(
         recovery_phase: "none".into(),
         stage_identity: None,
         published_snapshot: None,
+        cleanup_claim_path: None,
         updated_at: now,
     });
 }
@@ -2839,6 +2884,7 @@ fn push_plan_failure(
         recovery_phase: "none".into(),
         stage_identity: None,
         published_snapshot: None,
+        cleanup_claim_path: None,
         updated_at: now,
     });
 }
@@ -3727,6 +3773,169 @@ fn legacy_candidate_note(target: &Path) -> String {
     }
 }
 
+fn runtime_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn expected_source_state(item: &FileTransferItem) -> Option<ops::FileState> {
+    let stored = item.source_snapshot.as_ref()?;
+    serde_json::from_str::<PathSnapshot>(stored)
+        .ok()
+        .map(|snapshot| file_state_from_snapshot(&snapshot))
+}
+
+/// Reconcile a persisted private cleanup-claim path before any temporary or source path is
+/// removed. The claimed object is matched against the recorded source snapshot and the published
+/// counterpart; mismatches are restored to the source path (or preserved at the private path if
+/// that path became occupied) and reported instead of being deleted.
+fn reconcile_cleanup_claim(item: &mut FileTransferItem, now: i64) {
+    let Some(claim_path) = item.cleanup_claim_path.clone() else {
+        return;
+    };
+    if std::fs::symlink_metadata(&claim_path).is_err() {
+        item.cleanup_claim_path = None;
+        item.updated_at = now;
+        return;
+    }
+    let expected_ok = expected_source_state(item).is_some_and(|expected| {
+        if !expected.exists {
+            return false;
+        }
+        let claimed = ops::file_state(&claim_path);
+        let identity_ok = match (&expected.identity, &claimed.identity) {
+            (Some(expected_id), Some(claimed_id)) => expected_id == claimed_id,
+            _ => {
+                expected.identity.is_none()
+                    && claimed.kind == expected.kind
+                    && claimed.len == expected.len
+            }
+        };
+        identity_ok
+            && claimed.kind == expected.kind
+            && (expected.kind == "dir"
+                || (claimed.len == expected.len
+                    && (expected.modified_nanos.is_none()
+                        || claimed.modified_nanos == expected.modified_nanos)))
+    });
+    let target_valid = std::fs::symlink_metadata(&item.target_path).is_ok()
+        && target_matches_published_snapshot(item)
+        && ops::verify_tree_equal(&claim_path, &item.target_path).is_ok();
+    let source_exists = std::fs::symlink_metadata(&item.source_path).is_ok();
+    let claimed_is_dir = std::fs::symlink_metadata(&claim_path)
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+    let remove_claim = || -> std::io::Result<()> {
+        if claimed_is_dir {
+            std::fs::remove_dir(&claim_path)
+        } else {
+            std::fs::remove_file(&claim_path)
+        }
+    };
+    if expected_ok && target_valid {
+        if source_exists {
+            // A newer source version exists at the original path. The claimed verified original
+            // is a duplicate of the published counterpart; remove only that private duplicate.
+            match remove_claim() {
+                Ok(()) => {
+                    item.cleanup_claim_path = None;
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("source_changed_after_publish".into());
+                    item.error_message = Some(format!(
+                        "A different source version is preserved at {}; the verified published version remains at {}; the claimed duplicate at {} was removed",
+                        item.source_path.display(),
+                        item.target_path.display(),
+                        claim_path.display()
+                    ));
+                }
+                Err(error) => {
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("both_copies_remain".into());
+                    item.error_message = Some(format!(
+                        "A different source version is preserved at {}; published version at {}; claimed duplicate could not be removed ({error}) and is preserved at {}",
+                        item.source_path.display(),
+                        item.target_path.display(),
+                        claim_path.display()
+                    ));
+                }
+            }
+        } else {
+            match remove_claim() {
+                Ok(()) => {
+                    item.cleanup_claim_path = None;
+                    item.warnings.push(format!(
+                        "Cleanup claim {} matched the verified source and published counterpart {}; duplicate claimed copy removed",
+                        claim_path.display(),
+                        item.target_path.display()
+                    ));
+                }
+                Err(error) => {
+                    item.cleanup_claim_path = Some(claim_path.clone());
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("both_copies_remain".into());
+                    item.error_message = Some(format!(
+                        "Verified source copy preserved at {}; published destination {}; removal error: {error}",
+                        claim_path.display(),
+                        item.target_path.display()
+                    ));
+                }
+            }
+        }
+    } else {
+        let detail = if !expected_ok {
+            "claimed object did not match the recorded verified source snapshot"
+        } else {
+            "published counterpart is missing, changed identity or no longer verifies"
+        };
+        if source_exists {
+            item.cleanup_claim_path = Some(claim_path.clone());
+            item.state = TransferItemState::Failed;
+            item.error_code = Some("recovery_conflict".into());
+            item.error_message = Some(format!(
+                "{detail}; original source path {} is occupied by another version; claimed object preserved at {}; published destination evidence at {}",
+                item.source_path.display(),
+                claim_path.display(),
+                item.target_path.display()
+            ));
+        } else {
+            match ops::rename_no_replace(&claim_path, &item.source_path) {
+                Ok(()) => {
+                    item.cleanup_claim_path = None;
+                    item.warnings.push(format!(
+                        "Restored source object from cleanup claim {} to {}: {detail}",
+                        claim_path.display(),
+                        item.source_path.display()
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    item.cleanup_claim_path = Some(claim_path.clone());
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("recovery_conflict".into());
+                    item.error_message = Some(format!(
+                        "{detail}; original source path {} became occupied; claimed object preserved at {}; published destination evidence at {}",
+                        item.source_path.display(),
+                        claim_path.display(),
+                        item.target_path.display()
+                    ));
+                }
+                Err(error) => {
+                    item.cleanup_claim_path = Some(claim_path.clone());
+                    item.state = TransferItemState::Failed;
+                    item.error_code = Some("recovery_uncertain".into());
+                    item.error_message = Some(format!(
+                        "{detail}; could not restore claimed object to {} ({error}); preserved at {}; published destination evidence at {}",
+                        item.source_path.display(),
+                        claim_path.display(),
+                        item.target_path.display()
+                    ));
+                }
+            }
+        }
+    }
+    item.updated_at = now;
+}
+
 fn backup_is_original_target(item: &FileTransferItem, backup: &Path) -> bool {
     let Some(expected) = expected_target_state(item) else {
         return false;
@@ -4179,6 +4388,22 @@ fn remove_source_after_publish(
     now: i64,
 ) -> Result<ItemExecution, CoreError> {
     cancel.checkpoint()?;
+    if item.cleanup_claim_path.is_some() {
+        reconcile_cleanup_claim(item, now);
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+        if item.state == TransferItemState::Failed {
+            return Ok(ItemExecution::Failure(ItemFailure {
+                code: item
+                    .error_code
+                    .clone()
+                    .unwrap_or_else(|| "recovery_uncertain".into()),
+                message: item.error_message.clone().unwrap_or_default(),
+                class: FailureClass::NonRetryable,
+            }));
+        }
+    }
     if let Err(error) = validate_destination_volume(record) {
         return Ok(ItemExecution::Failure(ItemFailure {
             code: error.code().to_string(),
@@ -4207,6 +4432,7 @@ fn remove_source_after_publish(
             item.source_removed = true;
             item.stage_path = None;
             item.backup_path = None;
+            item.cleanup_claim_path = None;
             item.updated_at = now;
             let _ = (service, record);
             return Ok(ItemExecution::Succeeded);
@@ -4232,17 +4458,33 @@ fn remove_source_after_publish(
         if current != expected {
             return Ok(ItemExecution::Failure(ItemFailure {
                 code: "source_changed_after_publish".into(),
-                message: "Destination published but source changed; both copies remain for review."
-                    .into(),
+                message: format!(
+                    "Destination version is preserved at {}; source {} changed and is preserved there for review",
+                    item.target_path.display(),
+                    item.source_path.display()
+                ),
                 class: FailureClass::NonRetryable,
             }));
         }
+    }
+    if !target_verified {
+        return Ok(ItemExecution::Failure(ItemFailure {
+            code: "verification_failed".into(),
+            message: format!(
+                "Published destination {} is missing or changed identity; source preserved at {}",
+                item.target_path.display(),
+                item.source_path.display()
+            ),
+            class: FailureClass::NonRetryable,
+        }));
     }
     if let Err(error) = ops::verify_tree_equal(&item.source_path, &item.target_path) {
         return Ok(ItemExecution::Failure(ItemFailure {
             code: "verification_failed".into(),
             message: format!(
-                "Published destination did not verify against source; source retained: {error}"
+                "Published destination {} did not verify; source preserved at {}: {error}",
+                item.target_path.display(),
+                item.source_path.display()
             ),
             class: FailureClass::NonRetryable,
         }));
@@ -4264,41 +4506,143 @@ fn remove_source_after_publish(
             class: FailureClass::NonRetryable,
         }));
     }
+    let expected_state =
+        expected_source_state(item).unwrap_or_else(|| ops::file_state(&item.source_path));
+    let expected_counterpart = ops::file_state(&item.target_path);
+    let claim_path = ops::cleanup_claim_path(&item.source_path);
+    item.cleanup_claim_path = Some(claim_path.clone());
+    item.updated_at = now;
+    service
+        .persist_item(item)
+        .map_err(|error| CoreError::Invalid(error.to_string()))?;
     call_cleanup_hook(&item.source_path);
     if cancel.is_cancelled() {
+        item.cleanup_claim_path = None;
+        item.updated_at = now;
+        let _ = service.persist_item(item);
         return Err(CoreError::Cancelled);
     }
-    match std::fs::remove_file(&item.source_path) {
-        Ok(()) => {
+    let outcome = match ops::remove_verified_file_object(
+        &item.source_path,
+        &expected_state,
+        &item.target_path,
+        Some(&expected_counterpart),
+        &claim_path,
+        cancel,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) if error.is_cancelled() => {
+            item.cleanup_claim_path = None;
+            item.updated_at = now;
+            let _ = service.persist_item(item);
+            return Err(error);
+        }
+        Err(error) => {
+            if std::fs::symlink_metadata(&claim_path).is_err() {
+                item.cleanup_claim_path = None;
+                item.updated_at = now;
+                let _ = service.persist_item(item);
+            }
+            return Err(error);
+        }
+    };
+    match outcome {
+        ops::ClaimedSourceResult::Removed => {
             item.source_removed = true;
             item.stage_path = None;
             item.backup_path = None;
+            item.cleanup_claim_path = None;
             item.updated_at = now;
             let _ = service;
             Ok(ItemExecution::Succeeded)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        ops::ClaimedSourceResult::Absent => {
+            item.cleanup_claim_path = None;
+            item.updated_at = now;
             if target_verified {
                 item.source_removed = true;
                 item.stage_path = None;
                 item.backup_path = None;
-                item.updated_at = now;
                 Ok(ItemExecution::Succeeded)
             } else {
                 Ok(ItemExecution::Failure(ItemFailure {
                     code: "recovery_uncertain".into(),
-                    message: "Source disappeared during cleanup and destination evidence did not match; review required.".into(),
+                    message: format!(
+                        "Source disappeared during cleanup and destination {} evidence did not match; review required",
+                        item.target_path.display()
+                    ),
                     class: FailureClass::NonRetryable,
                 }))
             }
         }
-        Err(error) => Ok(ItemExecution::Failure(ItemFailure {
-            code: "both_copies_remain".into(),
-            message: format!(
-                "Destination published but source cleanup failed; both copies remain: {error}"
-            ),
-            class: FailureClass::NonRetryable,
-        })),
+        ops::ClaimedSourceResult::Restored { at, detail } => {
+            item.cleanup_claim_path = None;
+            item.updated_at = now;
+            let code = if detail.contains("published counterpart") {
+                "verification_failed"
+            } else {
+                "source_changed_after_publish"
+            };
+            Ok(ItemExecution::Failure(ItemFailure {
+                code: code.into(),
+                message: format!(
+                    "Source cleanup preserved a different or unpublishable version at {}; published destination evidence remains at {}: {detail}",
+                    at.display(),
+                    item.target_path.display()
+                ),
+                class: FailureClass::NonRetryable,
+            }))
+        }
+        ops::ClaimedSourceResult::ReplacedAfterClaim {
+            source_path,
+            detail,
+        } => {
+            item.cleanup_claim_path = None;
+            item.updated_at = now;
+            Ok(ItemExecution::Failure(ItemFailure {
+                code: "source_changed_after_publish".into(),
+                message: format!(
+                    "A newer source version was preserved at {}; the verified published version remains at {}: {detail}",
+                    source_path.display(),
+                    item.target_path.display()
+                ),
+                class: FailureClass::NonRetryable,
+            }))
+        }
+        ops::ClaimedSourceResult::Conflict {
+            preserved_at,
+            original,
+            detail,
+        } => {
+            item.cleanup_claim_path = Some(preserved_at.clone());
+            item.updated_at = now;
+            Ok(ItemExecution::Failure(ItemFailure {
+                code: "recovery_conflict".into(),
+                message: format!(
+                    "Source cleanup conflict: original source path {} is occupied; claimed version preserved at {}; published destination evidence at {}: {detail}",
+                    original.display(),
+                    preserved_at.display(),
+                    item.target_path.display()
+                ),
+                class: FailureClass::NonRetryable,
+            }))
+        }
+        ops::ClaimedSourceResult::Preserved {
+            preserved_at,
+            detail,
+        } => {
+            item.cleanup_claim_path = Some(preserved_at.clone());
+            item.updated_at = now;
+            Ok(ItemExecution::Failure(ItemFailure {
+                code: "both_copies_remain".into(),
+                message: format!(
+                    "Source preserved at {}; published destination evidence at {}: {detail}",
+                    preserved_at.display(),
+                    item.target_path.display()
+                ),
+                class: FailureClass::NonRetryable,
+            }))
+        }
     }
 }
 
@@ -4312,12 +4656,19 @@ fn handle_published_recovery(
     completed_bytes: u64,
 ) -> Result<(), TransferError> {
     let _ = (inner, completed_bytes);
-    let source_exists = std::fs::symlink_metadata(&item.source_path).is_ok();
-    let target_exists = std::fs::symlink_metadata(&item.target_path).is_ok();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    if item.cleanup_claim_path.is_some() {
+        reconcile_cleanup_claim(item, now);
+        service.persist_item(item)?;
+        if item.state == TransferItemState::Failed {
+            return Ok(());
+        }
+    }
+    let source_exists = std::fs::symlink_metadata(&item.source_path).is_ok();
+    let target_exists = std::fs::symlink_metadata(&item.target_path).is_ok();
     if item.recovery_phase == "none" && source_exists && target_exists {
         // Legacy v20 Published intent is not proof of publication; never delete a source because
         // the destination happens to have equal bytes.
@@ -4528,6 +4879,7 @@ fn destination_manifest_matches(items: &[FileTransferItem], source_root: &Path) 
 
 #[allow(clippy::too_many_arguments)]
 fn cleanup_verified_runtime_dir(
+    service: &FileTransferService,
     record: &FileTransferJobRecord,
     src_dir: &Path,
     relative: &Path,
@@ -4607,6 +4959,7 @@ fn cleanup_verified_runtime_dir(
                 continue;
             }
             match cleanup_verified_runtime_dir(
+                service,
                 record,
                 &path,
                 &rel,
@@ -4665,19 +5018,116 @@ fn cleanup_verified_runtime_dir(
             ));
             continue;
         }
+        let expected_state = expected_source_state(item).unwrap_or_else(|| ops::file_state(&path));
+        let expected_counterpart = ops::file_state(&item.target_path);
+        let claim_path = ops::cleanup_claim_path(&path);
+        let mut persisted_item = (*item).clone();
+        persisted_item.cleanup_claim_path = Some(claim_path.clone());
+        persisted_item.updated_at = runtime_now_secs();
+        service.persist_item(&persisted_item)?;
         call_cleanup_hook(&path);
         if cancel.is_cancelled() {
+            persisted_item.cleanup_claim_path = None;
+            persisted_item.updated_at = runtime_now_secs();
+            let _ = service.persist_item(&persisted_item);
             report.cancelled = true;
             return Ok(false);
         }
-        match std::fs::remove_file(&path) {
-            Ok(()) => report.removed_files += 1,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                report.absent += 1;
+        let outcome = match ops::remove_verified_file_object(
+            &path,
+            &expected_state,
+            &item.target_path,
+            Some(&expected_counterpart),
+            &claim_path,
+            cancel,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) if error.is_cancelled() => {
+                persisted_item.cleanup_claim_path = None;
+                persisted_item.updated_at = runtime_now_secs();
+                let _ = service.persist_item(&persisted_item);
+                report.cancelled = true;
+                return Ok(false);
             }
             Err(error) => {
-                report.errors.push(format!("{}: {error}", path.display()));
-                report.retained.push((path, error.to_string()));
+                if std::fs::symlink_metadata(&claim_path).is_err() {
+                    persisted_item.cleanup_claim_path = None;
+                    persisted_item.updated_at = runtime_now_secs();
+                    let _ = service.persist_item(&persisted_item);
+                }
+                return Err(TransferError::new(
+                    "source_cleanup_error",
+                    error.to_string(),
+                ));
+            }
+        };
+        persisted_item.updated_at = runtime_now_secs();
+        match outcome {
+            ops::ClaimedSourceResult::Removed => {
+                persisted_item.cleanup_claim_path = None;
+                service.persist_item(&persisted_item)?;
+                report.removed_files += 1;
+            }
+            ops::ClaimedSourceResult::Absent => {
+                persisted_item.cleanup_claim_path = None;
+                service.persist_item(&persisted_item)?;
+                report.absent += 1;
+            }
+            ops::ClaimedSourceResult::Restored { at, detail } => {
+                persisted_item.cleanup_claim_path = None;
+                let message = format!(
+                    "source replacement preserved at {}; published counterpart {} remains: {detail}",
+                    at.display(),
+                    item.target_path.display()
+                );
+                persisted_item.warnings.push(message.clone());
+                service.persist_item(&persisted_item)?;
+                report.retained.push((at, message));
+            }
+            ops::ClaimedSourceResult::ReplacedAfterClaim {
+                source_path,
+                detail,
+            } => {
+                persisted_item.cleanup_claim_path = None;
+                let message = format!(
+                    "new source version preserved at {}; published counterpart {} remains: {detail}",
+                    source_path.display(),
+                    item.target_path.display()
+                );
+                persisted_item.warnings.push(message.clone());
+                service.persist_item(&persisted_item)?;
+                report.retained.push((source_path, message));
+            }
+            ops::ClaimedSourceResult::Conflict {
+                preserved_at,
+                original,
+                detail,
+            } => {
+                persisted_item.cleanup_claim_path = Some(preserved_at.clone());
+                let message = format!(
+                    "source conflict at {}: claimed version preserved at {}; published counterpart {} remains: {detail}",
+                    original.display(),
+                    preserved_at.display(),
+                    item.target_path.display()
+                );
+                persisted_item.warnings.push(message.clone());
+                service.persist_item(&persisted_item)?;
+                report.errors.push(message.clone());
+                report.retained.push((preserved_at, message));
+            }
+            ops::ClaimedSourceResult::Preserved {
+                preserved_at,
+                detail,
+            } => {
+                persisted_item.cleanup_claim_path = Some(preserved_at.clone());
+                let message = format!(
+                    "source preserved at {}; published counterpart {} remains: {detail}",
+                    preserved_at.display(),
+                    item.target_path.display()
+                );
+                persisted_item.warnings.push(message.clone());
+                service.persist_item(&persisted_item)?;
+                report.retained.push((preserved_at, message));
             }
         }
     }
@@ -4841,7 +5291,7 @@ fn precheck_published_cleanup_dir(
 }
 
 fn handle_directory_cleanup(
-    _service: &FileTransferService,
+    service: &FileTransferService,
     record: &FileTransferJobRecord,
     item: &mut FileTransferItem,
     all_items: &[FileTransferItem],
@@ -4995,6 +5445,7 @@ fn handle_directory_cleanup(
     let mut report = RuntimeCleanupReport::default();
     let mut nested_injected = false;
     match cleanup_verified_runtime_dir(
+        service,
         record,
         &item.source_path,
         Path::new(""),

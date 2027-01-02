@@ -632,6 +632,8 @@ pub struct Model {
     pub(crate) last_transfer_poll: Option<std::time::Instant>,
     /// Planning/persistence jobs running off the GUI thread (F5/F6 dialog path).
     pub(crate) pending_transfer_plans: Vec<file_transfers::PendingTransferPlan>,
+    /// Test-only: simulate a failed transfer snapshot refresh.
+    pub(crate) file_transfers_refresh_fail_for_test: bool,
     /// Counter for operation ids.
     pub next_job_id: u64,
     /// The MCP client panel is open.
@@ -1248,6 +1250,7 @@ impl Model {
             dismissed_transfer_jobs: std::collections::BTreeSet::new(),
             last_transfer_poll: None,
             pending_transfer_plans: Vec::new(),
+            file_transfers_refresh_fail_for_test: false,
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,

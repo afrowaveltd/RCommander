@@ -196,6 +196,11 @@ pub enum PublicationPoint {
     BeforeBackupMove,
     BackupMoved,
     BeforeStageRename,
+    /// Deterministic barrier after the final existence check and immediately before the
+    /// directory entry is changed. Test-only; production leaves the hook unset.
+    AfterFinalExistenceCheck,
+    /// Deterministic barrier immediately before restoring a backup into its original path.
+    BeforeRestoreRename,
     StageRenamed,
 }
 
@@ -620,7 +625,13 @@ pub fn publish_staged(
             "changed immediately before publication; competing data was preserved",
         ));
     }
-    if let Err(error) = fs::rename(dest, &backup) {
+    if let Err(error) = rename_no_replace(dest, &backup) {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(temp_conflict_error(
+                &backup,
+                "already exists; refusing to overwrite or delete it",
+            ));
+        }
         return Err(CoreError::io(dest, error));
     }
     call_publication_hook(PublicationPoint::BackupMoved, dest);
@@ -650,6 +661,7 @@ pub fn publish_staged(
             backup.display()
         )));
     }
+    call_publication_hook(PublicationPoint::AfterFinalExistenceCheck, dest);
     let stage_rename_result = if matches!(
         opts.fault,
         Some(TransferFault::FailStageRename) | Some(TransferFault::FailStageRenameAndRollback)
@@ -658,7 +670,7 @@ pub fn publish_staged(
             "injected publication failure after backup",
         ))
     } else {
-        fs::rename(stage, dest)
+        rename_no_replace(stage, dest)
     };
     match stage_rename_result {
         Ok(()) => {
@@ -695,10 +707,11 @@ pub fn publish_staged(
                     backup.display()
                 )));
             }
+            call_publication_hook(PublicationPoint::BeforeRestoreRename, dest);
             let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
                 Err(std::io::Error::other("injected rollback failure"))
             } else {
-                fs::rename(&backup, dest)
+                rename_no_replace(&backup, dest)
             };
             match restored {
                 Ok(()) => Err(CoreError::io(dest, error)),
@@ -738,10 +751,11 @@ fn rollback_conflict_or_restore(
             dest.display()
         )));
     }
+    call_publication_hook(PublicationPoint::BeforeRestoreRename, dest);
     let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
         Err(std::io::Error::other("injected rollback failure"))
     } else {
-        fs::rename(backup, dest)
+        rename_no_replace(backup, dest)
     };
     match restored {
         Ok(()) => Err(CoreError::Invalid(reason.to_string())),
@@ -757,6 +771,7 @@ fn publish_no_clobber(
     dest: &Path,
     opts: &TransferOptions,
 ) -> CoreResult<Option<String>> {
+    call_publication_hook(PublicationPoint::AfterFinalExistenceCheck, dest);
     if opts.fault != Some(TransferFault::DisableHardLink) {
         match fs::hard_link(stage, dest) {
             Ok(()) => {
@@ -1336,6 +1351,298 @@ fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Move a directory entry without replacing an existing destination entry.
+///
+/// Linux uses `renameat2(RENAME_NOREPLACE)` and Windows uses `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`. On other platforms, or filesystems reporting the no-replace
+/// operation as unsupported, regular files and symlinks fall back to an atomic hard link followed
+/// by removing the source name; directories return `Unsupported` instead of using a replacing
+/// rename. Callers must handle `AlreadyExists` without overwriting the competing entry.
+pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let result = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from_c.as_ptr(),
+                libc::AT_FDCWD,
+                to_c.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        let unsupported = error.raw_os_error().is_some_and(|code| {
+            code == libc::ENOSYS || code == libc::EINVAL || code == libc::ENOTSUP
+        });
+        if unsupported {
+            return rename_no_replace_fallback(from, to);
+        }
+        Err(error)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let from_w: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to_w: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(80) | Some(183) => Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "destination exists",
+            )),
+            Some(50) => rename_no_replace_fallback(from, to),
+            _ => Err(error),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        rename_no_replace_fallback(from, to)
+    }
+}
+
+fn rename_no_replace_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(from)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no-replace directory rename is unsupported on this platform",
+        ));
+    }
+    fs::hard_link(from, to)?;
+    if let Err(error) = fs::remove_file(from) {
+        let _ = fs::remove_file(to);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Restore a backup/job-owned object into a destination path without overwriting a competing
+/// entry. Calls the test-only restore barrier immediately before the exclusive rename.
+pub fn restore_backup_no_replace(backup: &Path, dest: &Path) -> std::io::Result<()> {
+    call_publication_hook(PublicationPoint::BeforeRestoreRename, dest);
+    rename_no_replace(backup, dest)
+}
+
+/// Test seam: private same-directory name used while claiming a verified source object.
+pub fn cleanup_claim_path(source: &Path) -> PathBuf {
+    temp_sibling(source, "claim")
+}
+
+/// Result of attempting to remove one verified source object through an exclusive claim rename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaimedSourceResult {
+    /// The verified original was removed after the published counterpart was re-verified.
+    Removed,
+    /// The source path was already absent.
+    Absent,
+    /// The claimed object did not match the verified original or its published counterpart, and
+    /// was safely restored to the original source path (without overwriting any competitor).
+    Restored { at: PathBuf, detail: String },
+    /// The claimed object could not be restored because the original source path is occupied;
+    /// both the claimed object and the occupier are preserved, with the claimed copy at
+    /// `preserved_at`.
+    Conflict {
+        preserved_at: PathBuf,
+        original: PathBuf,
+        detail: String,
+    },
+    /// The source was retained/preserved at `preserved_at` (for example the private claim path
+    /// collided or removal failed).
+    Preserved {
+        preserved_at: PathBuf,
+        detail: String,
+    },
+    /// The verified original was safely removed, but a newer source version appeared at the
+    /// original path before completion and was preserved there.
+    ReplacedAfterClaim {
+        source_path: PathBuf,
+        detail: String,
+    },
+}
+
+/// Remove a verified source file or symlink by atomically claiming it under a private
+/// same-directory name first, then checking the identity and content of the object actually
+/// claimed against the expected original and its published counterpart. Any mismatch, changed
+/// destination or disappearance of the counterpart restores the claimed data (or preserves it at
+/// the private path if the original path became occupied) instead of unlinking by pathname.
+pub fn remove_verified_file_object(
+    source: &Path,
+    expected: &FileState,
+    published_counterpart: &Path,
+    expected_counterpart: Option<&FileState>,
+    claim_path: &Path,
+    cancel: &CancelToken,
+) -> CoreResult<ClaimedSourceResult> {
+    cancel.check()?;
+    match rename_no_replace(source, claim_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ClaimedSourceResult::Absent);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(ClaimedSourceResult::Preserved {
+                preserved_at: source.to_path_buf(),
+                detail: format!(
+                    "private cleanup path {} already exists; source kept at {}",
+                    claim_path.display(),
+                    source.display()
+                ),
+            });
+        }
+        Err(error) => return Err(CoreError::io(source, error)),
+    }
+    let claimed = file_state(claim_path);
+    let identity_ok = match (&expected.identity, &claimed.identity) {
+        (Some(expected_id), Some(claimed_id)) => expected_id == claimed_id,
+        _ => {
+            expected.identity.is_none()
+                && claimed.kind == expected.kind
+                && claimed.len == expected.len
+        }
+    };
+    let metadata_ok = claimed.exists
+        && claimed.kind == expected.kind
+        && (expected.kind == "dir"
+            || (claimed.len == expected.len
+                && (expected.modified_nanos.is_none()
+                    || claimed.modified_nanos == expected.modified_nanos)));
+    let counterpart_ok = verify_tree_equal(claim_path, published_counterpart).is_ok()
+        && expected_counterpart
+            .is_none_or(|expected_target| file_state(published_counterpart) == *expected_target);
+    if !(identity_ok && metadata_ok && counterpart_ok) {
+        let detail = if !identity_ok {
+            format!(
+                "source object at {} was replaced by a different filesystem object during cleanup",
+                source.display()
+            )
+        } else if !metadata_ok {
+            format!(
+                "source object at {} changed after verification",
+                source.display()
+            )
+        } else {
+            format!(
+                "published counterpart {} is missing or no longer verifies",
+                published_counterpart.display()
+            )
+        };
+        return Ok(restore_claimed_or_preserve(claim_path, source, detail));
+    }
+    if cancel.is_cancelled() {
+        match restore_claimed_or_preserve(claim_path, source, "cleanup cancelled".into()) {
+            ClaimedSourceResult::Restored { .. } => return Err(CoreError::Cancelled),
+            other => return Ok(other),
+        }
+    }
+    if path_exists(source) {
+        // A newer source version appeared at the original path after the verified original was
+        // claimed. Keep the new version; the claimed verified copy is redundant with the
+        // published counterpart and can be removed by its private name.
+        return match remove_file_or_link(claim_path) {
+            Ok(()) => Ok(ClaimedSourceResult::ReplacedAfterClaim {
+                source_path: source.to_path_buf(),
+                detail: format!(
+                    "source path {} was recreated during cleanup; new version preserved there and published version preserved at {}",
+                    source.display(),
+                    published_counterpart.display()
+                ),
+            }),
+            Err(error) => Ok(ClaimedSourceResult::Preserved {
+                preserved_at: claim_path.to_path_buf(),
+                detail: format!(
+                    "source path {} was recreated; claimed verified copy could not be removed ({error}) and is preserved at {}",
+                    source.display(),
+                    claim_path.display()
+                ),
+            }),
+        };
+    }
+    match remove_file_or_link(claim_path) {
+        Ok(()) => {
+            if path_exists(source) {
+                Ok(ClaimedSourceResult::ReplacedAfterClaim {
+                    source_path: source.to_path_buf(),
+                    detail: format!(
+                        "source path {} was recreated during cleanup; new version preserved there and published version preserved at {}",
+                        source.display(),
+                        published_counterpart.display()
+                    ),
+                })
+            } else {
+                Ok(ClaimedSourceResult::Removed)
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if path_exists(source) {
+                Ok(ClaimedSourceResult::ReplacedAfterClaim {
+                    source_path: source.to_path_buf(),
+                    detail: "source path was recreated during cleanup; new version preserved"
+                        .into(),
+                })
+            } else {
+                Ok(ClaimedSourceResult::Absent)
+            }
+        }
+        Err(error) => Ok(ClaimedSourceResult::Preserved {
+            preserved_at: claim_path.to_path_buf(),
+            detail: format!(
+                "verified copy could not be removed from {} ({error}); preserved there",
+                claim_path.display()
+            ),
+        }),
+    }
+}
+
+fn restore_claimed_or_preserve(
+    claim_path: &Path,
+    source: &Path,
+    detail: String,
+) -> ClaimedSourceResult {
+    match rename_no_replace(claim_path, source) {
+        Ok(()) => ClaimedSourceResult::Restored {
+            at: source.to_path_buf(),
+            detail: format!("{detail}; preserved at {}", source.display()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ClaimedSourceResult::Conflict {
+                preserved_at: claim_path.to_path_buf(),
+                original: source.to_path_buf(),
+                detail: format!(
+                    "{detail}; original source path {} is now occupied; preserved at {}",
+                    source.display(),
+                    claim_path.display()
+                ),
+            }
+        }
+        Err(error) => ClaimedSourceResult::Preserved {
+            preserved_at: claim_path.to_path_buf(),
+            detail: format!(
+                "{detail}; restore failed ({error}); preserved at {}",
+                claim_path.display()
+            ),
+        },
+    }
+}
+
 fn failure_code(error: &CoreError) -> &'static str {
     match error {
         CoreError::Cancelled => "cancelled",
@@ -1557,20 +1864,55 @@ fn remove_verified_move_source(
                 src.to_path_buf(),
                 "entry changed or was not part of the verified snapshot".into(),
             ));
-        } else if let Err(error) = verify_tree_equal(src, target) {
-            report.retained.push((
-                src.to_path_buf(),
-                format!("published counterpart did not verify: {error}"),
-            ));
         } else {
-            match remove_file_or_link(src) {
-                Ok(()) => report.removed_files += 1,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    report.absent += 1;
-                }
-                Err(error) => {
-                    report.errors.push(format!("{}: {error}", src.display()));
-                    report.retained.push((src.to_path_buf(), error.to_string()));
+            let expected_state = file_state(src);
+            let expected_counterpart = file_state(target);
+            if let Err(error) = verify_tree_equal(src, target) {
+                report.retained.push((
+                    src.to_path_buf(),
+                    format!("published counterpart did not verify: {error}"),
+                ));
+            } else {
+                let claim_path = cleanup_claim_path(src);
+                match remove_verified_file_object(
+                    src,
+                    &expected_state,
+                    target,
+                    Some(&expected_counterpart),
+                    &claim_path,
+                    cancel,
+                )? {
+                    ClaimedSourceResult::Removed => report.removed_files += 1,
+                    ClaimedSourceResult::Absent => report.absent += 1,
+                    ClaimedSourceResult::Restored { at, detail }
+                    | ClaimedSourceResult::ReplacedAfterClaim {
+                        source_path: at,
+                        detail,
+                    } => {
+                        report.retained.push((
+                            at,
+                            format!(
+                                "source replacement preserved; published counterpart {} remains: {detail}",
+                                target.display()
+                            ),
+                        ));
+                    }
+                    ClaimedSourceResult::Conflict {
+                        preserved_at,
+                        original,
+                        detail,
+                    } => {
+                        report
+                            .errors
+                            .push(format!("{}: {detail}", original.display()));
+                        report.retained.push((preserved_at, detail));
+                    }
+                    ClaimedSourceResult::Preserved {
+                        preserved_at,
+                        detail,
+                    } => {
+                        report.retained.push((preserved_at, detail));
+                    }
                 }
             }
         }
@@ -1730,6 +2072,8 @@ fn verified_cleanup_dir(
                 Err(error) => return Err(error),
             }
         } else {
+            let expected_state = file_state(&path);
+            let expected_counterpart = file_state(&target_path);
             if let Err(error) = verify_tree_equal(&path, &target_path) {
                 report.retained.push((
                     path.clone(),
@@ -1737,14 +2081,45 @@ fn verified_cleanup_dir(
                 ));
                 continue;
             }
-            match remove_file_or_link(&path) {
-                Ok(()) => report.removed_files += 1,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    report.absent += 1;
+            let claim_path = cleanup_claim_path(&path);
+            match remove_verified_file_object(
+                &path,
+                &expected_state,
+                &target_path,
+                Some(&expected_counterpart),
+                &claim_path,
+                cancel,
+            )? {
+                ClaimedSourceResult::Removed => report.removed_files += 1,
+                ClaimedSourceResult::Absent => report.absent += 1,
+                ClaimedSourceResult::Restored { at, detail }
+                | ClaimedSourceResult::ReplacedAfterClaim {
+                    source_path: at,
+                    detail,
+                } => {
+                    report.retained.push((
+                        at,
+                        format!(
+                            "source replacement preserved; published counterpart {} remains: {detail}",
+                            target_path.display()
+                        ),
+                    ));
                 }
-                Err(error) => {
-                    report.errors.push(format!("{}: {error}", path.display()));
-                    report.retained.push((path, error.to_string()));
+                ClaimedSourceResult::Conflict {
+                    preserved_at,
+                    original,
+                    detail,
+                } => {
+                    report
+                        .errors
+                        .push(format!("{}: {detail}", original.display()));
+                    report.retained.push((preserved_at, detail));
+                }
+                ClaimedSourceResult::Preserved {
+                    preserved_at,
+                    detail,
+                } => {
+                    report.retained.push((preserved_at, detail));
                 }
             }
         }
@@ -2211,7 +2586,13 @@ pub fn same_volume_move_managed(
                 "changed immediately before publication; competing data was preserved",
             ));
         }
-        if let Err(error) = fs::rename(target, backup) {
+        if let Err(error) = rename_no_replace(target, backup) {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                return SameVolumeMove::Failed(temp_conflict_error(
+                    backup,
+                    "already exists; refusing to overwrite or delete it",
+                ));
+            }
             return SameVolumeMove::Failed(CoreError::io(target, error));
         }
         call_publication_hook(PublicationPoint::BackupMoved, target);
@@ -2243,6 +2624,7 @@ pub fn same_volume_move_managed(
             backup.display()
         )));
     }
+    call_publication_hook(PublicationPoint::AfterFinalExistenceCheck, target);
     let rename_result = if matches!(
         opts.fault,
         Some(TransferFault::FailStageRename) | Some(TransferFault::FailStageRenameAndRollback)
@@ -2251,7 +2633,7 @@ pub fn same_volume_move_managed(
             "injected publication failure after backup",
         ))
     } else {
-        fs::rename(src, target)
+        rename_no_replace(src, target)
     };
     match rename_result {
         Ok(()) => {
@@ -2306,11 +2688,12 @@ pub fn same_volume_move_managed(
                         backup.display()
                     )))
                 } else {
+                    call_publication_hook(PublicationPoint::BeforeRestoreRename, target);
                     let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback)
                     {
                         Err(std::io::Error::other("injected rollback failure"))
                     } else {
-                        fs::rename(backup, target)
+                        rename_no_replace(backup, target)
                     };
                     match restored {
                         Ok(()) => None,
@@ -2348,10 +2731,11 @@ fn rollback_rename_error(
             target.display()
         ));
     }
+    call_publication_hook(PublicationPoint::BeforeRestoreRename, target);
     let restored = if opts.fault == Some(TransferFault::FailStageRenameAndRollback) {
         Err(std::io::Error::other("injected rollback failure"))
     } else {
-        fs::rename(backup, target)
+        rename_no_replace(backup, target)
     };
     match restored {
         Ok(()) => CoreError::Invalid(reason.to_string()),
@@ -2364,10 +2748,10 @@ fn rollback_rename_error(
 
 /// Rename inside the same directory (or to a new path), without moving data.
 pub fn rename(from: &Path, to: &Path) -> CoreResult<()> {
-    if to.exists() {
+    if path_exists(to) {
         return Err(exists_error(to));
     }
-    fs::rename(from, to).map_err(|e| CoreError::io(from, e))
+    rename_no_replace(from, to).map_err(|e| CoreError::io(from, e))
 }
 
 /// Delete a file or a whole directory tree.
@@ -3012,5 +3396,60 @@ mod coreux2_tests {
         );
         assert!(inside.is_err(), "destination inside source must be refused");
         assert!(!tree.join("inside").exists());
+    }
+
+    #[test]
+    fn verified_claim_preserves_same_path_replacement_and_changed_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("draft.txt");
+        let dest = dir.path().join("draft-copy.txt");
+        write(&src, b"version 1");
+        write(&dest, b"version 1");
+        let expected = file_state(&src);
+        let replacement = dir.path().join("editor-save.txt");
+        write(&replacement, b"version 2");
+        fs::rename(&replacement, &src).unwrap();
+        let claim = cleanup_claim_path(&src);
+        let outcome =
+            remove_verified_file_object(&src, &expected, &dest, None, &claim, &CancelToken::new())
+                .unwrap();
+        assert!(matches!(outcome, ClaimedSourceResult::Restored { .. }));
+        assert_eq!(fs::read(&src).unwrap(), b"version 2");
+        assert_eq!(fs::read(&dest).unwrap(), b"version 1");
+        assert!(!claim.exists());
+
+        // A changed published destination keeps the source and preserves both versions.
+        write(&src, b"version 1");
+        write(&dest, b"destination changed elsewhere");
+        let expected = file_state(&src);
+        let claim = cleanup_claim_path(&src);
+        let outcome =
+            remove_verified_file_object(&src, &expected, &dest, None, &claim, &CancelToken::new())
+                .unwrap();
+        assert!(matches!(outcome, ClaimedSourceResult::Restored { .. }));
+        assert_eq!(fs::read(&src).unwrap(), b"version 1");
+        assert_eq!(fs::read(&dest).unwrap(), b"destination changed elsewhere");
+
+        // Restore conflict: source path occupied by newer data while claimed copy differs.
+        let claim = dir.path().join(".draft.rcux-claim-test");
+        write(&claim, b"version 2");
+        write(&src, b"version 3");
+        let outcome = restore_claimed_or_preserve(&claim, &src, "replaced".into());
+        assert!(matches!(outcome, ClaimedSourceResult::Conflict { .. }));
+        assert_eq!(fs::read(&src).unwrap(), b"version 3");
+        assert_eq!(fs::read(&claim).unwrap(), b"version 2");
+
+        // A pre-existing unrelated file at the private claim path is never overwritten.
+        let _ = fs::remove_file(&claim);
+        write(&claim, b"unrelated");
+        write(&src, b"version 1");
+        write(&dest, b"version 1");
+        let expected = file_state(&src);
+        let outcome =
+            remove_verified_file_object(&src, &expected, &dest, None, &claim, &CancelToken::new())
+                .unwrap();
+        assert!(matches!(outcome, ClaimedSourceResult::Preserved { .. }));
+        assert_eq!(fs::read(&src).unwrap(), b"version 1");
+        assert_eq!(fs::read(&claim).unwrap(), b"unrelated");
     }
 }

@@ -19,6 +19,41 @@ pub(crate) struct PendingTransferPlan {
     foreground: bool,
 }
 
+/// State captured briefly from the model so an external (MCP) transfer can create, start and
+/// wait for its exact durable job without holding the shared model lock across the long wait.
+pub(crate) struct PreparedExternalTransfer {
+    pub service: FileTransferService,
+    pub owner: RoutingAuthorization,
+    pub request: TransferRequest,
+    pub now: i64,
+}
+
+#[doc(hidden)]
+pub type TransferAfterWaitHook = std::sync::Arc<dyn Fn(u64, &FileTransferJob) + Send + Sync>;
+
+fn after_wait_hook() -> &'static std::sync::Mutex<Option<TransferAfterWaitHook>> {
+    static HOOK: std::sync::OnceLock<std::sync::Mutex<Option<TransferAfterWaitHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Test-only barrier called after the durable job finishes waiting and before the model
+/// refreshes/reports its result. Production leaves it unset.
+#[doc(hidden)]
+pub fn set_transfer_after_wait_hook_for_test(hook: Option<TransferAfterWaitHook>) {
+    *after_wait_hook().lock().unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+pub(crate) fn call_transfer_after_wait_hook(id: u64, job: &FileTransferJob) {
+    let hook = after_wait_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(id, job);
+    }
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -46,12 +81,17 @@ impl Model {
         }
     }
 
-    fn transfer_owner(&self) -> RoutingAuthorization {
+    pub(crate) fn transfer_owner(&self) -> RoutingAuthorization {
         RoutingAuthorization::owner()
     }
 
     pub fn transfer_service(&self) -> Option<FileTransferService> {
         self.file_transfer_service.clone()
+    }
+
+    #[doc(hidden)]
+    pub fn set_file_transfers_refresh_fail_for_test(&mut self, fail: bool) {
+        self.file_transfers_refresh_fail_for_test = fail;
     }
 
     pub fn file_transfer_job(&self, id: u64) -> Option<&FileTransferJob> {
@@ -69,6 +109,9 @@ impl Model {
             return;
         }
         self.last_transfer_poll = Some(std::time::Instant::now());
+        if self.file_transfers_refresh_fail_for_test {
+            return;
+        }
         let Some(service) = self.file_transfer_service.clone() else {
             return;
         };
@@ -375,13 +418,24 @@ impl Model {
                 }
             }
         }
-        let finished = service.wait_for_job(id).unwrap_or(job);
+        let finished = match service.wait_for_job(id) {
+            Ok(job) => job,
+            Err(error) => {
+                let message = error.to_string();
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
         self.reported_transfer_jobs.insert(id);
         self.refresh_file_transfer_jobs(true);
         self.close_dialogs();
         if self.settings.behavior.refresh_after_operation {
             self.refresh_all();
         }
+        self.report_transfer_outcome(&finished)
+    }
+
+    fn report_transfer_outcome(&mut self, finished: &FileTransferJob) -> CommandOutcome {
         match finished.record.state {
             TransferJobState::Completed => {
                 let text = format!(
@@ -424,6 +478,46 @@ impl Model {
             }
             _ => CommandOutcome::None,
         }
+    }
+
+    /// Briefly lock the model to validate the request and snapshot the service/owner/settings.
+    pub(crate) fn prepare_external_transfer(
+        &mut self,
+        state: &TransferDialogState,
+    ) -> Result<PreparedExternalTransfer, String> {
+        state.validate()?;
+        let Some(service) = self.file_transfer_service.clone() else {
+            return Err(self.t("transfer.storage_unavailable"));
+        };
+        let request = self.transfer_request_from_state(state)?;
+        Ok(PreparedExternalTransfer {
+            service,
+            owner: self.transfer_owner(),
+            request,
+            now: now_unix(),
+        })
+    }
+
+    /// Make a newly started external transfer visible to the UI without holding the lock during
+    /// planning, execution or waiting.
+    pub(crate) fn note_external_transfer_started(&mut self) {
+        self.refresh_file_transfer_jobs(true);
+    }
+
+    /// Record/report the exact finished job returned by the service wait (never inferred by id
+    /// ordering or display list).
+    pub(crate) fn finish_external_transfer(
+        &mut self,
+        id: u64,
+        finished: &FileTransferJob,
+    ) -> CommandOutcome {
+        self.reported_transfer_jobs.insert(id);
+        self.refresh_file_transfer_jobs(true);
+        self.close_dialogs();
+        if self.settings.behavior.refresh_after_operation {
+            self.refresh_all();
+        }
+        self.report_transfer_outcome(finished)
     }
 
     /// Advance delete handles and durable file-transfer snapshots. Returns true while at least

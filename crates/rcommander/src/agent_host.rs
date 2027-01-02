@@ -144,6 +144,44 @@ impl HostBridge {
     }
 }
 
+fn host_op_result_from_job(
+    job: &rc_runtime::file_transfers::FileTransferJob,
+) -> rc_agent::HostOpResult {
+    let succeeded = |item: &&rc_runtime::file_transfers::FileTransferItem| {
+        item.state == rc_runtime::file_transfers::TransferItemState::Succeeded
+    };
+    let files = job
+        .items
+        .iter()
+        .filter(|item| item.kind != "dir")
+        .filter(succeeded)
+        .count() as u64;
+    let dirs = job
+        .items
+        .iter()
+        .filter(|item| item.kind == "dir")
+        .filter(succeeded)
+        .count() as u64;
+    let bytes = job
+        .items
+        .iter()
+        .filter(|item| item.kind != "dir")
+        .filter(succeeded)
+        .map(|item| item.size_bytes)
+        .sum();
+    let skipped = job
+        .items
+        .iter()
+        .filter(|item| item.state == rc_runtime::file_transfers::TransferItemState::Skipped)
+        .count() as u64;
+    rc_agent::HostOpResult {
+        files,
+        dirs,
+        bytes,
+        skipped,
+    }
+}
+
 impl rc_agent::FileManagerHost for HostBridge {
     fn panels(&self) -> Vec<rc_agent::HostPanel> {
         let model = lock(&self.model);
@@ -248,7 +286,6 @@ impl rc_agent::FileManagerHost for HostBridge {
         move_it: bool,
         overwrite: bool,
     ) -> Result<rc_agent::HostOpResult, String> {
-        let mut model = lock(&self.model);
         let state = crate::model::dialogs::TransferDialogState {
             ask_overwrite: false,
             overwrite: if overwrite {
@@ -262,7 +299,36 @@ impl rc_agent::FileManagerHost for HostBridge {
                 dest.to_string(),
             )
         };
-        let outcome = model.run_transfer(&state);
+        let crate::model::file_transfers::PreparedExternalTransfer {
+            service,
+            owner,
+            request,
+            now,
+        } = {
+            let mut model = lock(&self.model);
+            model.prepare_external_transfer(&state)?
+        };
+        let job = service
+            .create_job(&owner, request, now)
+            .map_err(|error| error.to_string())?;
+        let id = job.record.id;
+        if !job.record.state.is_terminal() {
+            service
+                .start_job(&owner, id, now)
+                .map_err(|error| error.to_string())?;
+        }
+        {
+            let mut model = lock(&self.model);
+            model.note_external_transfer_started();
+        }
+        let finished = service
+            .wait_for_job(id)
+            .map_err(|error| error.to_string())?;
+        crate::model::file_transfers::call_transfer_after_wait_hook(id, &finished);
+        let outcome = {
+            let mut model = lock(&self.model);
+            model.finish_external_transfer(id, &finished)
+        };
         if !matches!(outcome, crate::model::CommandOutcome::Ok) {
             let message = match outcome {
                 crate::model::CommandOutcome::Failed(message) => message,
@@ -270,46 +336,7 @@ impl rc_agent::FileManagerHost for HostBridge {
             };
             return Err(message);
         }
-        let Some(job) = model
-            .file_transfer_jobs
-            .iter()
-            .max_by_key(|job| job.record.id)
-        else {
-            return Err("transfer did not produce a durable job".to_string());
-        };
-        let succeeded = |item: &&rc_runtime::file_transfers::FileTransferItem| {
-            item.state == rc_runtime::file_transfers::TransferItemState::Succeeded
-        };
-        let files = job
-            .items
-            .iter()
-            .filter(|item| item.kind != "dir")
-            .filter(succeeded)
-            .count() as u64;
-        let dirs = job
-            .items
-            .iter()
-            .filter(|item| item.kind == "dir")
-            .filter(succeeded)
-            .count() as u64;
-        let bytes = job
-            .items
-            .iter()
-            .filter(|item| item.kind != "dir")
-            .filter(succeeded)
-            .map(|item| item.size_bytes)
-            .sum();
-        let skipped = job
-            .items
-            .iter()
-            .filter(|item| item.state == rc_runtime::file_transfers::TransferItemState::Skipped)
-            .count() as u64;
-        Ok(rc_agent::HostOpResult {
-            files,
-            dirs,
-            bytes,
-            skipped,
-        })
+        Ok(host_op_result_from_job(&finished))
     }
 
     fn delete(&self, paths: &[String], use_trash: bool) -> Result<rc_agent::HostOpResult, String> {
@@ -576,6 +603,242 @@ mod tests {
         let (_dir, host) = fixture();
         let space = host.disk_space("/").unwrap();
         assert!(space.map(|s| s.total > 0).unwrap_or(false));
+    }
+
+    static MCP_HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct ResetMcpHooks;
+
+    impl Drop for ResetMcpHooks {
+        fn drop(&mut self) {
+            crate::model::file_transfers::set_transfer_after_wait_hook_for_test(None);
+            rc_runtime::file_transfers::set_cleanup_hook_for_test(None);
+        }
+    }
+
+    #[test]
+    fn mcp_copy_result_is_bound_to_submitted_job_not_highest_id() {
+        let _guard = MCP_HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _reset = ResetMcpHooks;
+        let (dir, host) = fixture();
+        let out = dir.path().join("mcp-bound-out");
+        std::fs::create_dir_all(&out).unwrap();
+        let b_src = dir.path().join("mcp-b-src");
+        std::fs::create_dir_all(&b_src).unwrap();
+        std::fs::write(b_src.join("one.bin"), vec![b'1'; 20]).unwrap();
+        std::fs::write(b_src.join("two.bin"), vec![b'2'; 30]).unwrap();
+        std::fs::write(b_src.join("three.bin"), vec![b'3'; 40]).unwrap();
+        let b_dest = dir.path().join("mcp-b-dest");
+        std::fs::create_dir_all(&b_dest).unwrap();
+        let missing_dest = dir.path().join("mcp-missing-dest");
+        let service = lock(&host.model).transfer_service().unwrap();
+        let owner = lock(&host.model).transfer_owner();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = fired.clone();
+        let service_for_hook = service.clone();
+        let owner_for_hook = owner.clone();
+        let b_src_queued = b_src.clone();
+        let b_dest_queued = b_dest.clone();
+        let b_src_failed = b_src.join("one.bin");
+        let b_dest_failed = missing_dest.clone();
+        crate::model::file_transfers::set_transfer_after_wait_hook_for_test(Some(Arc::new(
+            move |_id, _finished| {
+                if !seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = service_for_hook
+                        .create_job(
+                            &owner_for_hook,
+                            rc_runtime::file_transfers::TransferRequest::new(
+                                rc_runtime::file_transfers::TransferKind::Copy,
+                                vec![b_src_queued.clone()],
+                                b_dest_queued.clone(),
+                            ),
+                            1_981_400_000,
+                        )
+                        .unwrap();
+                    let _ = service_for_hook
+                        .create_job(
+                            &owner_for_hook,
+                            rc_runtime::file_transfers::TransferRequest::new(
+                                rc_runtime::file_transfers::TransferKind::Copy,
+                                vec![b_src_failed.clone()],
+                                b_dest_failed.clone(),
+                            ),
+                            1_981_400_001,
+                        )
+                        .unwrap();
+                }
+            },
+        )));
+        let sources = vec![
+            dir.path().join("a.txt").to_string_lossy().to_string(),
+            dir.path().join("b.log").to_string_lossy().to_string(),
+        ];
+        let result = host
+            .copy(&sources, &out.to_string_lossy(), false, false)
+            .expect("MCP copy A succeeds");
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(result.files, 2, "must report job A's file count");
+        assert_eq!(result.dirs, 0);
+        assert_eq!(result.bytes, 10, "must report job A's byte count");
+        assert_eq!(result.skipped, 0);
+    }
+
+    #[test]
+    fn mcp_failed_copy_reports_its_own_error_with_later_jobs_present() {
+        let _guard = MCP_HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _reset = ResetMcpHooks;
+        let (dir, host) = fixture();
+        let out = dir.path().join("mcp-failed-out");
+        std::fs::create_dir_all(&out).unwrap();
+        // Pre-create the target so copy A fails with a collision error.
+        write_file_bytes(&out.join("a.txt"), b"existing destination");
+        let b_src = dir.path().join("mcp-fail-b-src.txt");
+        write_file_bytes(&b_src, b"later data");
+        let b_dest = dir.path().join("mcp-fail-b-dest");
+        std::fs::create_dir_all(&b_dest).unwrap();
+        let service = lock(&host.model).transfer_service().unwrap();
+        let owner = lock(&host.model).transfer_owner();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = fired.clone();
+        let service_for_hook = service.clone();
+        let owner_for_hook = owner.clone();
+        let b_src = b_src.clone();
+        let b_dest = b_dest.clone();
+        crate::model::file_transfers::set_transfer_after_wait_hook_for_test(Some(Arc::new(
+            move |_id, _finished| {
+                if !seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = service_for_hook
+                        .create_job(
+                            &owner_for_hook,
+                            rc_runtime::file_transfers::TransferRequest::new(
+                                rc_runtime::file_transfers::TransferKind::Copy,
+                                vec![b_src.clone()],
+                                b_dest.clone(),
+                            ),
+                            1_981_400_010,
+                        )
+                        .unwrap();
+                }
+            },
+        )));
+        let sources = vec![dir.path().join("a.txt").to_string_lossy().to_string()];
+        let error = host
+            .copy(&sources, &out.to_string_lossy(), false, false)
+            .expect_err("job A must fail because the destination exists");
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(
+            error.contains("a.txt") || error.contains("exist"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read(out.join("a.txt")).unwrap(),
+            b"existing destination"
+        );
+    }
+
+    fn write_file_bytes(path: &std::path::Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn mcp_copy_result_survives_failed_model_refresh() {
+        let (dir, host) = fixture();
+        let out = dir.path().join("mcp-refresh-fail-out");
+        std::fs::create_dir_all(&out).unwrap();
+        lock(&host.model).set_file_transfers_refresh_fail_for_test(true);
+        let sources = vec![
+            dir.path().join("a.txt").to_string_lossy().to_string(),
+            dir.path().join("b.log").to_string_lossy().to_string(),
+        ];
+        let result = host
+            .copy(&sources, &out.to_string_lossy(), false, false)
+            .expect("exact finished job is returned even when display refresh fails");
+        assert_eq!(result.files, 2);
+        assert_eq!(result.bytes, 10);
+    }
+
+    #[test]
+    fn mcp_copy_releases_model_lock_during_wait_and_can_be_cancelled() {
+        let _guard = MCP_HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _reset = ResetMcpHooks;
+        let (dir, host) = fixture();
+        let source_root = dir.path().join("mcp-lock-src");
+        std::fs::create_dir_all(&source_root).unwrap();
+        std::fs::write(source_root.join("one.txt"), b"lock-data").unwrap();
+        let dest = dir.path().join("mcp-lock-dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let entered = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook_root = source_root.clone();
+        let hook_entered = entered.clone();
+        let hook_release = release.clone();
+        let hook_fired = fired.clone();
+        rc_runtime::file_transfers::set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+            if path.starts_with(&hook_root)
+                && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let (lock, cv) = &*hook_entered;
+                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                cv.notify_all();
+                let (lock, cv) = &*hook_release;
+                let mut released = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*released {
+                    released = cv.wait(released).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        })));
+        let service = lock(&host.model).transfer_service().unwrap();
+        let owner = lock(&host.model).transfer_owner();
+        let host_for_thread = HostBridge {
+            model: host.model.clone(),
+        };
+        let source_string = source_root.to_string_lossy().to_string();
+        let dest_string = dest.to_string_lossy().to_string();
+        let handle = std::thread::spawn(move || {
+            host_for_thread.copy(&[source_string], &dest_string, true, false)
+        });
+        {
+            let (lock, cv) = &*entered;
+            let mut seen = lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !*seen {
+                seen = cv.wait(seen).unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        let jobs = service.list_jobs(&owner).unwrap();
+        let running_id = jobs
+            .iter()
+            .find(|job| job.record.state == rc_runtime::file_transfers::TransferJobState::Running)
+            .expect("job is running at cleanup barrier")
+            .record
+            .id;
+        let lock_result = host.model.try_lock();
+        let lock_available = lock_result.is_ok();
+        if let Ok(mut model) = lock_result {
+            assert!(model.cancel_transfer(running_id));
+        }
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cv.notify_all();
+        }
+        let outcome = handle.join().unwrap();
+        assert!(
+            lock_available,
+            "MCP copy must not hold the shared model lock while waiting"
+        );
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(outcome.is_err(), "cancelled MCP move must report failure");
+        assert!(
+            source_root.join("one.txt").exists(),
+            "cancelled cleanup keeps the source entry"
+        );
     }
 }
 

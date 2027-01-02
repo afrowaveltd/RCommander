@@ -2377,3 +2377,506 @@ fn legacy_v20_same_volume_backup_candidates_are_reported_not_deleted_or_guessed(
     assert_eq!(fs::read(&candidate).unwrap(), b"OLD-ORIGINAL");
     assert!(!dest.join("legacy.txt").exists());
 }
+
+struct ResetCleanupHook;
+impl Drop for ResetCleanupHook {
+    fn drop(&mut self) {
+        set_cleanup_hook_for_test(None);
+    }
+}
+
+fn hook_replace_with_version_two(path: &Path, fired: &Arc<AtomicBool>) {
+    if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let replacement = path.with_extension("editor-save");
+        fs::write(&replacement, b"version 2").unwrap();
+        fs::rename(&replacement, path).unwrap();
+    }
+}
+
+#[test]
+fn editor_save_at_source_cleanup_survives() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("draft.txt");
+    let dest = dir.path().join("out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"version 1");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_300_000).unwrap();
+    let watched = src.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetCleanupHook;
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path == watched.as_path() {
+            hook_replace_with_version_two(path, &seen);
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_300_001).unwrap();
+    let result = wait(&service, &auth, job.id());
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fs::read(dest.join("draft.txt")).unwrap(), b"version 1");
+    assert_eq!(fs::read(&src).unwrap(), b"version 2");
+    assert_ne!(result.state(), TransferJobState::Completed);
+    let message = result.items[0].error_message.as_deref().unwrap_or_default();
+    assert!(
+        message.contains("draft.txt") || message.contains("preserved"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&dest.join("draft.txt").display().to_string()),
+        "{message}"
+    );
+    // Repeated resume must not delete the newer version.
+    assert!(service.resume_job(&auth, job.id(), 1_981_300_002).is_ok());
+    let after = wait(&service, &auth, job.id());
+    assert_eq!(fs::read(dest.join("draft.txt")).unwrap(), b"version 1");
+    assert_eq!(fs::read(&src).unwrap(), b"version 2");
+    assert_ne!(after.state(), TransferJobState::Completed);
+}
+
+#[test]
+fn editor_save_at_nested_child_cleanup_survives() {
+    let _guard = hook_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (source_root, dest, service, auth) = dir_move_fixture(&dir);
+    let nested_file = source_root.join("nested").join("b.txt");
+    let request = TransferRequest::new(TransferKind::Move, vec![source_root.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_310_000).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetCleanupHook;
+    let watched = nested_file.clone();
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path == watched.as_path() {
+            hook_replace_with_version_two(path, &seen);
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_310_001).unwrap();
+    let result = wait(&service, &auth, job.id());
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        fs::read(dest.join("tree-src").join("nested").join("b.txt")).unwrap(),
+        b"B-DATA"
+    );
+    assert_eq!(fs::read(&nested_file).unwrap(), b"version 2");
+    assert_ne!(result.state(), TransferJobState::Completed);
+    // Repeat resume once more; the replaced child and published copy both survive.
+    if service.resume_job(&auth, job.id(), 1_981_310_002).is_ok() {
+        let _ = wait(&service, &auth, job.id());
+    }
+    assert_eq!(
+        fs::read(dest.join("tree-src").join("nested").join("b.txt")).unwrap(),
+        b"B-DATA"
+    );
+    assert_eq!(fs::read(&nested_file).unwrap(), b"version 2");
+}
+
+#[test]
+fn changed_destination_before_source_cleanup_keeps_source() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("keep.txt");
+    let dest = dir.path().join("keep-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"source version");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_320_000).unwrap();
+    let target = dest.join("keep.txt");
+    let target_for_hook = target.clone();
+    let _reset = ResetCleanupHook;
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path.ends_with("keep.txt") && path != target_for_hook {
+            fs::write(&target_for_hook, b"destination changed externally").unwrap();
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_320_001).unwrap();
+    let result = wait(&service, &auth, job.id());
+    assert_eq!(fs::read(&src).unwrap(), b"source version");
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        b"destination changed externally"
+    );
+    assert_ne!(result.state(), TransferJobState::Completed);
+}
+
+#[test]
+fn stop_at_source_cleanup_with_editor_save_preserves_both_across_restart() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("stop-draft.txt");
+    let dest = dir.path().join("stop-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"version 1");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_330_000).unwrap();
+    let id = job.id();
+    let service_for_hook = service.clone();
+    let auth_for_hook = auth.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let watched = src.clone();
+    let _reset = ResetCleanupHook;
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path == watched.as_path() {
+            hook_replace_with_version_two(path, &seen);
+            let _ = service_for_hook.request_stop(&auth_for_hook, id, 1_981_330_001);
+        }
+    })));
+    service.start_job(&auth, id, 1_981_330_002).unwrap();
+    let stopped = wait(&service, &auth, id);
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fs::read(dest.join("stop-draft.txt")).unwrap(), b"version 1");
+    assert_eq!(fs::read(&src).unwrap(), b"version 2");
+    assert!(matches!(
+        stopped.state(),
+        TransferJobState::Stopped | TransferJobState::Paused
+    ));
+    let service2 = reopen_service(&dir);
+    let auth2 = auth.clone();
+    service2.reconcile_startup(1_981_330_010).unwrap();
+    for attempt in 0..2 {
+        if service2
+            .resume_job(&auth2, id, 1_981_330_011 + attempt)
+            .is_ok()
+        {
+            let _ = wait(&service2, &auth2, id);
+        }
+        assert_eq!(fs::read(dest.join("stop-draft.txt")).unwrap(), b"version 1");
+        assert_eq!(fs::read(&src).unwrap(), b"version 2");
+    }
+}
+
+#[test]
+fn remove_source_after_publish_requires_verified_destination_when_source_exists() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("target-check.txt");
+    let dest = dir.path().join("target-check-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"published data");
+    write(&dest.join("target-check.txt"), b"published data");
+    let request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    let job = service.create_job(&auth, request, 1_981_340_000).unwrap();
+    let record = service.load_record(job.id()).unwrap().unwrap();
+    let mut item = job.items[0].clone();
+    item.state = TransferItemState::Published;
+    item.published = true;
+    item.published_snapshot = Some(
+        serde_json::to_string(&PathSnapshot {
+            exists: true,
+            kind: "file".into(),
+            identity: Some("win:0:0".into()),
+            len: 1,
+            modified_nanos: Some(1),
+        })
+        .unwrap(),
+    );
+    let cancel = CancelToken::new();
+    let outcome = remove_source_after_publish(
+        &service,
+        &record,
+        &mut item,
+        &cancel,
+        &record.options,
+        1_981_340_001,
+    )
+    .unwrap();
+    assert!(matches!(outcome, ItemExecution::Failure(_)));
+    assert_eq!(fs::read(&src).unwrap(), b"published data");
+    assert_eq!(
+        fs::read(dest.join("target-check.txt")).unwrap(),
+        b"published data"
+    );
+}
+
+struct ResetPublicationHook;
+impl Drop for ResetPublicationHook {
+    fn drop(&mut self) {
+        rc_core::ops::set_publication_hook_for_test(None);
+    }
+}
+
+#[test]
+fn late_competitor_after_final_check_survives_publication_and_restart() {
+    let _guard = hook_test_lock();
+    for move_it in [false, true] {
+        let (dir, service, auth) = fixture();
+        let label = if move_it { "late-move" } else { "late-copy" };
+        let src = dir.path().join(format!("{label}.txt"));
+        let dest = dir.path().join(format!("{label}-dest"));
+        fs::create_dir_all(&dest).unwrap();
+        write(&src, b"NEW-DATA");
+        let target = dest.join(format!("{label}.txt"));
+        write(&target, b"ORIGINAL-DATA");
+        let mut request = TransferRequest::new(
+            if move_it {
+                TransferKind::Move
+            } else {
+                TransferKind::Copy
+            },
+            vec![src.clone()],
+            dest.clone(),
+        );
+        request.options.overwrite = OverwriteMode::Overwrite;
+        request.options.max_attempts = 1;
+        let job = service.create_job(&auth, request, 1_981_350_000).unwrap();
+        let id = job.id();
+        let hook_target = target.clone();
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        let _reset = ResetPublicationHook;
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point == PublicationPoint::AfterFinalExistenceCheck
+                && path == hook_target.as_path()
+                && !seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                fs::write(path, b"COMPETING-WRITER").unwrap();
+            }
+        })));
+        service.start_job(&auth, id, 1_981_350_001).unwrap();
+        let result = wait(&service, &auth, id);
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "{label}");
+        assert_ne!(result.state(), TransferJobState::Completed, "{label}");
+        assert_eq!(fs::read(&target).unwrap(), b"COMPETING-WRITER", "{label}");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-DATA", "{label}");
+        let backup = result.items[0]
+            .backup_path
+            .clone()
+            .expect("previous destination backup must be preserved");
+        assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-DATA", "{label}");
+        let message = result.items[0].error_message.as_deref().unwrap_or_default();
+        assert!(
+            message.contains(&backup.display().to_string()),
+            "{label}: {message}"
+        );
+        // Reopen: startup reconcile must keep both the competing destination and the backup.
+        let service2 = reopen_service(&dir);
+        let auth2 = auth.clone();
+        service2.reconcile_startup(1_981_350_010).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"COMPETING-WRITER", "{label}");
+        assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-DATA", "{label}");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-DATA", "{label}");
+        if service2
+            .resume_job(&auth2, id, 1_981_350_011 + u8::from(move_it) as i64)
+            .is_ok()
+        {
+            let _ = wait(&service2, &auth2, id);
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"COMPETING-WRITER", "{label}");
+        assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-DATA", "{label}");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-DATA", "{label}");
+    }
+}
+
+#[test]
+fn rollback_restore_race_preserves_competitor_and_backup() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("rollback-race.txt");
+    let dest = dir.path().join("rollback-race-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW-ROLLBACK");
+    let target = dest.join("rollback-race.txt");
+    write(&target, b"ORIGINAL-ROLLBACK");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::FailStageRename);
+    let job = service.create_job(&auth, request, 1_981_360_000).unwrap();
+    let hook_target = target.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetPublicationHook;
+    rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+        if point == PublicationPoint::BeforeRestoreRename
+            && path == hook_target.as_path()
+            && !seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            fs::write(path, b"COMPETING-AT-RESTORE").unwrap();
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_360_001).unwrap();
+    let result = wait(&service, &auth, job.id());
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fs::read(&target).unwrap(), b"COMPETING-AT-RESTORE");
+    assert_eq!(fs::read(&src).unwrap(), b"NEW-ROLLBACK");
+    let backup = result.items[0]
+        .backup_path
+        .clone()
+        .expect("rollback backup must remain");
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-ROLLBACK");
+    assert_ne!(result.state(), TransferJobState::Completed);
+}
+
+#[test]
+fn startup_restore_race_preserves_competitor_and_backup() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("startup-race.txt");
+    let dest = dir.path().join("startup-race-dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"NEW-STARTUP");
+    let target = dest.join("startup-race.txt");
+    write(&target, b"ORIGINAL-STARTUP");
+    let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+    request.options.overwrite = OverwriteMode::Overwrite;
+    request.options.max_attempts = 1;
+    request.options.fault = Some(TransferFault::InterruptAfterBackup);
+    let job = service.create_job(&auth, request, 1_981_370_000).unwrap();
+    let id = job.id();
+    service.start_job(&auth, id, 1_981_370_001).unwrap();
+    let crashed = wait(&service, &auth, id);
+    let backup = crashed.items[0].backup_path.clone().unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-STARTUP");
+    assert!(!target.exists());
+    let hook_target = target.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetPublicationHook;
+    rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+        if point == PublicationPoint::BeforeRestoreRename
+            && path == hook_target.as_path()
+            && !seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            fs::write(path, b"COMPETING-AT-STARTUP").unwrap();
+        }
+    })));
+    let service2 = reopen_service(&dir);
+    let auth2 = auth.clone();
+    service2.reconcile_startup(1_981_370_010).unwrap();
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fs::read(&target).unwrap(), b"COMPETING-AT-STARTUP");
+    assert_eq!(fs::read(&backup).unwrap(), b"ORIGINAL-STARTUP");
+    assert_eq!(fs::read(&src).unwrap(), b"NEW-STARTUP");
+    let job_after = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(job_after.items[0].state, TransferItemState::Failed);
+    assert_eq!(
+        job_after.items[0].error_code.as_deref(),
+        Some("recovery_conflict")
+    );
+}
+
+#[test]
+fn cleanup_claim_journal_restores_mismatch_and_preserves_conflicts() {
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("claimed.txt");
+    let dest = dir.path().join("claimed-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"version 1");
+    write(&dest.join("claimed.txt"), b"version 1");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    let job = service.create_job(&auth, request, 1_981_380_000).unwrap();
+    let mut item = job.items[0].clone();
+    item.state = TransferItemState::Published;
+    item.published = true;
+    item.recovery_phase = "published".into();
+    item.published_snapshot =
+        Some(serde_json::to_string(&snapshot_path(&dest.join("claimed.txt"))).unwrap());
+    // Simulate a crash where the source path had been claimed and the claimed object is a newer
+    // version than the verified snapshot.
+    let claim = ops::cleanup_claim_path(&src);
+    fs::remove_file(&src).unwrap();
+    write(&claim, b"version 2");
+    item.cleanup_claim_path = Some(claim.clone());
+    reconcile_cleanup_claim(&mut item, 1_981_380_001);
+    assert!(item.cleanup_claim_path.is_none());
+    assert_eq!(fs::read(&src).unwrap(), b"version 2");
+    assert_eq!(fs::read(dest.join("claimed.txt")).unwrap(), b"version 1");
+    assert!(!claim.exists());
+    assert!(
+        item.warnings
+            .iter()
+            .any(|w| w.contains("Restored source object"))
+    );
+
+    // Conflict: the original source path is occupied by yet another version while the private
+    // claim holds the newer claimed version; everything is preserved and reported.
+    let claim2 = ops::cleanup_claim_path(&src);
+    write(&claim2, b"version 2-claimed");
+    write(&src, b"version 3-newer");
+    item.cleanup_claim_path = Some(claim2.clone());
+    item.state = TransferItemState::Published;
+    item.error_code = None;
+    item.error_message = None;
+    reconcile_cleanup_claim(&mut item, 1_981_380_002);
+    assert_eq!(item.state, TransferItemState::Failed);
+    assert_eq!(item.error_code.as_deref(), Some("recovery_conflict"));
+    assert_eq!(item.cleanup_claim_path.as_deref(), Some(claim2.as_path()));
+    let message = item.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains(&claim2.display().to_string()), "{message}");
+    assert!(message.contains(&src.display().to_string()), "{message}");
+    assert_eq!(fs::read(&src).unwrap(), b"version 3-newer");
+    assert_eq!(fs::read(&claim2).unwrap(), b"version 2-claimed");
+    assert_eq!(fs::read(dest.join("claimed.txt")).unwrap(), b"version 1");
+    // Repeated reconciliation is stable and deletes nothing.
+    reconcile_cleanup_claim(&mut item, 1_981_380_003);
+    assert_eq!(fs::read(&src).unwrap(), b"version 3-newer");
+    assert_eq!(fs::read(&claim2).unwrap(), b"version 2-claimed");
+    assert_eq!(item.state, TransferItemState::Failed);
+
+    // Matching verified duplicate claim with destination intact is safely removed.
+    let (dir2, service2, auth2) = fixture();
+    let src2 = dir2.path().join("match.txt");
+    let dest2 = dir2.path().join("match-out");
+    fs::create_dir_all(&dest2).unwrap();
+    write(&src2, b"version 1");
+    write(&dest2.join("match.txt"), b"version 1");
+    let mut request2 = TransferRequest::new(TransferKind::Move, vec![src2.clone()], dest2.clone());
+    request2.options.force_cross_device = true;
+    let job2 = service2
+        .create_job(&auth2, request2, 1_981_380_004)
+        .unwrap();
+    let mut item2 = job2.items[0].clone();
+    item2.state = TransferItemState::Published;
+    item2.published = true;
+    item2.recovery_phase = "published".into();
+    item2.published_snapshot =
+        Some(serde_json::to_string(&snapshot_path(&dest2.join("match.txt"))).unwrap());
+    let matching_claim = ops::cleanup_claim_path(&src2);
+    assert!(ops::rename_no_replace(&src2, &matching_claim).is_ok());
+    item2.cleanup_claim_path = Some(matching_claim.clone());
+    reconcile_cleanup_claim(&mut item2, 1_981_380_005);
+    assert!(item2.cleanup_claim_path.is_none());
+    assert!(!matching_claim.exists());
+    assert_eq!(fs::read(dest2.join("match.txt")).unwrap(), b"version 1");
+}
+
+#[test]
+fn same_content_destination_identity_change_keeps_source() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("identity.txt");
+    let dest = dir.path().join("identity-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"identical bytes");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_390_000).unwrap();
+    let target = dest.join("identity.txt");
+    let target_for_hook = target.clone();
+    let src_for_hook = src.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetCleanupHook;
+    set_cleanup_hook_for_test(Some(Arc::new(move |path| {
+        if path == src_for_hook.as_path() && !seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let replacement = target_for_hook.with_extension("new-object");
+            fs::write(&replacement, b"identical bytes").unwrap();
+            fs::rename(&replacement, &target_for_hook).unwrap();
+        }
+    })));
+    service.start_job(&auth, job.id(), 1_981_390_001).unwrap();
+    let result = wait(&service, &auth, job.id());
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_ne!(result.state(), TransferJobState::Completed);
+    assert_eq!(fs::read(&src).unwrap(), b"identical bytes");
+    assert_eq!(fs::read(&target).unwrap(), b"identical bytes");
+}
