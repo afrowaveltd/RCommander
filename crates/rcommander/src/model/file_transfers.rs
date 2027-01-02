@@ -407,9 +407,9 @@ impl Model {
             if matches!(
                 summary.record.state,
                 TransferJobState::Partial | TransferJobState::Failed
-            ) && detail.is_some()
+            ) && let Some(detail) = detail.as_ref()
             {
-                self.report_transfer_job_terminal(detail.as_ref().expect("detail checked"));
+                self.report_transfer_job_terminal(detail);
             } else {
                 self.report_transfer_summary_terminal(&summary);
             }

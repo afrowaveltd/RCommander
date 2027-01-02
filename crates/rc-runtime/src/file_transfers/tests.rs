@@ -4711,11 +4711,11 @@ mod coreux4_bench {
                 loop {
                     polls += 1;
                     let jobs = service.list_jobs(&auth).unwrap();
-                    if let Some(job) = jobs.into_iter().find(|job| job.id() == id) {
-                        if job.record.state.is_terminal() {
-                            terminal_time = Instant::now();
-                            break job;
-                        }
+                    if let Some(job) = jobs.into_iter().find(|job| job.id() == id)
+                        && job.record.state.is_terminal()
+                    {
+                        terminal_time = Instant::now();
+                        break job;
                     }
                     assert!(polls < 10_000, "poll loop bounded");
                     std::thread::sleep(Duration::from_millis(120));
@@ -4776,7 +4776,13 @@ mod coreux4_bench {
             done.grouped_exceptions()
         );
         assert_eq!(done.failed_items, 0);
-        assert_eq!(done.succeeded_items, workload.file_count as u64);
+        if workload.label == "nested_mixed" {
+            // Nested directory jobs also have succeeded directory items; the exact file count
+            // and byte total are asserted independently by walking the copied tree below.
+            assert!(done.succeeded_items >= workload.file_count as u64);
+        } else {
+            assert_eq!(done.succeeded_items, workload.file_count as u64);
+        }
         assert_eq!(
             publication_log
                 .total
@@ -6077,7 +6083,10 @@ mod coreux4_perf_tests {
                 .wait_for_job_timeout(id, Duration::from_secs(5))
                 .unwrap()
         });
-        std::thread::sleep(Duration::from_millis(140));
+        let poll_deadline = Instant::now() + Duration::from_secs(3);
+        while other.metrics_for_test().wait_poll_reads < 2 && Instant::now() < poll_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let while_waiting = other.metrics_for_test();
         assert_eq!(while_waiting.full_job_loads, 0);
         assert_eq!(while_waiting.item_rows_decoded, 0);
