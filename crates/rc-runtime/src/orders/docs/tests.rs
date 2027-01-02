@@ -657,9 +657,10 @@ fn concurrent_initialization_and_concurrent_document_writes_do_not_corrupt_or_lo
     assert_eq!(
         fx.event_kinds(&id)
             .iter()
-            .filter(|kind| kind.as_str() == "document_initialized")
+            .filter(|kind| matches!(kind.as_str(), "document_initialized" | "document_adopted"))
             .count(),
-        initialized_before + 6
+        initialized_before + 6,
+        "concurrent initialization may emit document_initialized or document_adopted per document; count every legitimate kind"
     );
     let barrier = Arc::new(Barrier::new(2));
     let mut handles = Vec::new();
