@@ -305,3 +305,48 @@ fn capability_keys_exist_in_czech_arabic_both_trees() {
         }
     }
 }
+
+#[test]
+fn coreux3_transfer_queue_and_control_keys_exist_in_en_cs_ar_both_trees() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |relative: &str| -> toml::Value {
+        toml::from_str(&std::fs::read_to_string(root.join(relative)).unwrap()).unwrap()
+    };
+    let keys = [
+        "transfer.state.planning",
+        "transfer.control.cancel_plan",
+        "transfer.queue.planned",
+        "transfer.queue.waiting_retry",
+        "transfer.queue.waiting_higher_priority",
+        "transfer.queue.waiting_capacity",
+        "transfer.queue.waiting_bottleneck",
+        "transfer.queue.waiting_large_file",
+        "transfer.field.requested_priority",
+        "transfer.field.effective_priority",
+        "transfer.field.not_applied",
+        "transfer.field.requested_rate",
+        "transfer.field.effective_rate",
+        "transfer.note.large_file",
+        "transfer.error.transfer_cancelled",
+        "transfer.error.transfer_revision_conflict",
+        "transfer.error.transfer_state_changed",
+    ];
+    for tree in ["locales", "crates/rc-i18n/locales"] {
+        let en = read(&format!("{tree}/en.toml"));
+        let cs = read(&format!("{tree}/cs.toml"));
+        let ar = read(&format!("{tree}/ar.toml"));
+        let en_strings = en["strings"].as_table().unwrap();
+        let cs_strings = cs["strings"].as_table().unwrap();
+        let ar_strings = ar["strings"].as_table().unwrap();
+        for key in keys {
+            for (name, strings) in [("en", en_strings), ("cs", cs_strings), ("ar", ar_strings)] {
+                let value = strings
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("{tree}: {name} missing {key}"));
+                assert!(!value.trim().is_empty(), "{tree}: {name} empty {key}");
+            }
+        }
+    }
+    assert!(rc_i18n::direction_for_code("ar").is_rtl());
+}

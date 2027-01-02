@@ -12,9 +12,21 @@ the target panel — you can type another path. Options in the dialog:
   automatically, or append (append is never replayed blindly after a crash),
 - **stop on error** — stop after the first failed item instead of continuing
   independent files (off by default),
-- **priority** (0–9) and **rate limit** (MiB/s, blank = unlimited). Priority is stored,
-  displayed and list-ordered, but jobs are not capacity-limited in this version, so it does
-  not yet reorder running work (documented gap; no second scheduler),
+- **priority** (0–9) and **rate limit** (MiB/s, blank = unlimited). Priority drives a
+  bounded dispatcher: at most two active workers and at most one job per storage volume
+  bottleneck, so an urgent small job can take the next verified file boundary on a shared
+  destination, then the original job resumes automatically without rewriting finished files.
+  Priority edits apply at the next safe boundary (never inside publication, rollback or source
+  cleanup); queued edits apply immediately. Live rate-limit edits change pacing within one
+  20 ms pacer wake and one staging chunk, and requested versus effective settings are shown
+  separately. The transfer manager explains why a job waits (retry backoff, busy volume,
+  capacity slot or a large file finishing its safe unit of work). Unknown device topology is
+  treated conservatively as one shared bottleneck; equal effective priorities run in creation
+  order and aging (one priority level per two higher-priority dispatches) prevents starvation.
+  A planned job is never started merely because capacity becomes free — only an explicit start
+  or resume submits it, and resuming revalidates permissions, identities and target decisions.
+  Slow directory planning can be cancelled from the manager; cancellation stops enumeration
+  between entries and a late planning result is stopped, never copied.
 - **background** — queue the transfer without opening the progress manager. The
   foreground choice also runs on a worker thread and opens the manager immediately.
   Planning and persistence also run off the GUI thread so the window stays responsive.
@@ -140,10 +152,11 @@ button, which is enough for the common case of one transfer at a time.
   crash during that stream can leave a partial reserved destination; recovery
   reports a conflict and preserves the source/stage without overwriting a
   competitor.
-- Priority (0–9) is display/list ordering only until a capacity-constrained
-  dispatcher is added. The standalone CLI has no copy/move command; MCP copy/move
-  supports overwrite only (no verify, priority, rate limit, stop-on-error, pause/
-  resume or bulk actions).
+- Priority (0–9) is enforced by the in-process bounded dispatcher (two workers, one job per
+  known bottleneck volume); unknown topology shares a conservative fallback key. The standalone
+  CLI has no copy/move command; MCP copy/move supports overwrite only (no verify, priority,
+  rate limit, stop-on-error, pause/resume or bulk actions). An MCP wait timeout reports the
+  still-discoverable job id and state without stopping, failing, retrying or duplicating it.
 - Real same-volume and cross-device (C:/E:) moves are covered; actual USB removal,
   network loss and a physically substituted second volume were simulated with
   deterministic fault injection and identity substitution because that hardware

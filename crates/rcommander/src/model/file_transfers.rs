@@ -3,7 +3,7 @@
 use super::dialogs::TransferDialogState;
 use super::{CommandOutcome, Model};
 use crate::ops_runner::OpResult;
-use rc_core::ops::OverwriteMode;
+use rc_core::ops::{CancelToken, OverwriteMode};
 use rc_runtime::capability_routing::RoutingAuthorization;
 use rc_runtime::file_transfers::{
     FileTransferJob, FileTransferService, TransferBulkAction, TransferError, TransferJobOptions,
@@ -13,10 +13,19 @@ use rc_runtime::file_transfers::{
 /// A transfer dialog request whose planning and persistence run on a worker thread so the GUI
 /// frame and other independent operations stay responsive.
 pub(crate) struct PendingTransferPlan {
+    pub id: u64,
     receiver: std::sync::mpsc::Receiver<Result<FileTransferJob, TransferError>>,
     service: FileTransferService,
     owner: RoutingAuthorization,
     foreground: bool,
+    cancel: CancelToken,
+}
+
+fn next_pending_plan_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    // High local-only ids cannot collide with durable job ids for a realistic profile.
+    (1u64 << 63) | COUNTER.fetch_add(1, Ordering::SeqCst)
 }
 
 /// State captured briefly from the model so an external (MCP) transfer can create, start and
@@ -322,15 +331,31 @@ impl Model {
         let (sender, receiver) = std::sync::mpsc::channel();
         let service_for_thread = service.clone();
         let owner_for_thread = owner.clone();
+        let cancel = CancelToken::new();
+        let cancel_for_thread = cancel.clone();
         std::thread::spawn(move || {
-            let result = service_for_thread.create_job(&owner_for_thread, request, now);
+            let result = service_for_thread.create_job_cancellable(
+                &owner_for_thread,
+                request,
+                now,
+                &cancel_for_thread,
+            );
+            if cancel_for_thread.is_cancelled()
+                && let Ok(job) = &result
+            {
+                // Cancellation won the race with planning: never let the late planned job stay
+                // startable. Mark it stopped (it was never submitted to the dispatcher).
+                let _ = service_for_thread.request_stop(&owner_for_thread, job.record.id, now);
+            }
             let _ = sender.send(result);
         });
         self.pending_transfer_plans.push(PendingTransferPlan {
+            id: next_pending_plan_id(),
             receiver,
             service,
             owner,
             foreground,
+            cancel,
         });
         self.close_dialogs();
         true
@@ -338,6 +363,31 @@ impl Model {
 
     pub(crate) fn has_pending_transfer_plans(&self) -> bool {
         !self.pending_transfer_plans.is_empty()
+    }
+
+    /// Local-only plan ids currently visible in the manager while planning is underway.
+    pub fn pending_transfer_plan_ids(&self) -> Vec<u64> {
+        self.pending_transfer_plans
+            .iter()
+            .filter(|plan| !plan.cancel.is_cancelled())
+            .map(|plan| plan.id)
+            .collect()
+    }
+
+    /// Cancel one in-flight planning worker. The token stops enumeration between entries and
+    /// before commit; a late persisted job is stopped by the planning thread, never started.
+    pub fn cancel_pending_transfer_plan(&mut self, plan_id: u64) -> bool {
+        if let Some(index) = self
+            .pending_transfer_plans
+            .iter()
+            .position(|plan| plan.id == plan_id)
+        {
+            let plan = self.pending_transfer_plans.remove(index);
+            plan.cancel.cancel();
+            self.report(self.t("status.cancelled"));
+            return true;
+        }
+        false
     }
 
     fn poll_pending_transfer_plans(&mut self) -> bool {
@@ -357,6 +407,15 @@ impl Model {
             }
         }
         for (plan, result) in finished {
+            if plan.cancel.is_cancelled() {
+                if let Ok(job) = &result {
+                    let _ = plan
+                        .service
+                        .request_stop(&plan.owner, job.record.id, now_unix());
+                }
+                self.refresh_file_transfer_jobs(true);
+                continue;
+            }
             match result {
                 Ok(job) => {
                     self.activate_transfer_job(&plan.service, &plan.owner, job, plan.foreground);
@@ -598,6 +657,9 @@ impl Model {
     pub fn cancel_transfers(&mut self) {
         for handle in self.transfers.iter() {
             handle.cancel();
+        }
+        for plan in self.pending_transfer_plans.iter() {
+            plan.cancel.cancel();
         }
         let Some(service) = self.file_transfer_service.clone() else {
             return;

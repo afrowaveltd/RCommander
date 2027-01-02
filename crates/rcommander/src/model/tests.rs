@@ -3152,3 +3152,117 @@ fn f5_f6_dialog_planning_runs_off_gui_thread_and_independent_work_finishes() {
     assert_eq!(fs::read(beta_dest.join("beta.log")).unwrap(), b"bbbb");
     rc_runtime::file_transfers::set_planning_delay_for_test(None);
 }
+
+#[test]
+fn planning_cancellation_stops_slow_plan_and_discards_late_result() {
+    let (left_dir, right_dir, mut model) = fixture();
+    let source = left_dir.path().join("alpha.txt");
+    rc_runtime::file_transfers::set_planning_delay_for_test(Some((
+        source.clone(),
+        std::time::Duration::from_millis(900),
+    )));
+    model.left.selection.set(["alpha.txt"]);
+    let state = TransferDialogState {
+        ask_overwrite: false,
+        background: true,
+        overwrite: rc_core::ops::OverwriteMode::Overwrite,
+        ..TransferDialogState::new(
+            false,
+            model.selected_paths(),
+            right_dir.path().to_string_lossy().to_string(),
+        )
+    };
+    assert!(model.start_transfer_async(&state, false));
+    let plans = model.pending_transfer_plan_ids();
+    assert_eq!(plans.len(), 1);
+    let started = std::time::Instant::now();
+    assert!(model.cancel_pending_transfer_plan(plans[0]));
+    assert!(model.pending_transfer_plan_ids().is_empty());
+    assert!(!model.has_pending_transfer_plans());
+    // Cancellation interrupts the slow planning delay promptly; no job is committed.
+    let mut guard = 0;
+    while !right_dir.path().join("alpha.txt").exists() && guard < 40 {
+        model.poll_transfers();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        guard += 1;
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert!(!right_dir.path().join("alpha.txt").exists());
+    let service = model.transfer_service().unwrap();
+    let owner = model.transfer_owner();
+    assert!(service.list_jobs(&owner).unwrap().is_empty());
+    rc_runtime::file_transfers::set_planning_delay_for_test(None);
+    // Late-result race: commit happens, but cancellation wins before the UI receives the result.
+    let gate = std::sync::Arc::new((
+        std::sync::Mutex::new((false, false)),
+        std::sync::Condvar::new(),
+    ));
+    let gate_hook = gate.clone();
+    let scope = right_dir.path().to_path_buf();
+    rc_runtime::file_transfers::set_planning_commit_hook_for_test(Some(std::sync::Arc::new(
+        move |destination: &Path| {
+            if destination.starts_with(&scope) {
+                let (lock, cv) = &*gate_hook;
+                let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+                state.0 = true;
+                cv.notify_all();
+                while !state.1 {
+                    let (guard, _) = cv
+                        .wait_timeout(state, std::time::Duration::from_millis(50))
+                        .unwrap_or_else(|p| p.into_inner());
+                    state = guard;
+                }
+            }
+        },
+    )));
+    assert!(model.start_transfer_async(&state, false));
+    {
+        let (lock, cv) = &*gate;
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state.0 && std::time::Instant::now() < deadline {
+            let (guard, _) = cv
+                .wait_timeout(state, std::time::Duration::from_millis(50))
+                .unwrap_or_else(|p| p.into_inner());
+            state = guard;
+        }
+        assert!(state.0, "planning reached post-commit barrier");
+    }
+    let plans = model.pending_transfer_plan_ids();
+    assert_eq!(plans.len(), 1);
+    assert!(model.cancel_pending_transfer_plan(plans[0]));
+    {
+        let (lock, cv) = &*gate;
+        lock.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+        cv.notify_all();
+    }
+    let mut guard = 0;
+    loop {
+        model.poll_transfers();
+        let jobs = service.list_jobs(&owner).unwrap();
+        if jobs.len() == 1
+            && jobs[0].record.state == rc_runtime::file_transfers::TransferJobState::Stopped
+        {
+            break;
+        }
+        guard += 1;
+        assert!(
+            guard < 200,
+            "late planned job should be stopped, jobs: {:?}",
+            jobs.iter().map(|j| j.record.state).collect::<Vec<_>>()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rc_runtime::file_transfers::set_planning_commit_hook_for_test(None);
+    assert!(
+        !right_dir.path().join("alpha.txt").exists(),
+        "late result must never start copying"
+    );
+    assert!(!model.has_active_file_transfers());
+    assert!(
+        model
+            .file_transfer_job(service.list_jobs(&owner).unwrap()[0].record.id)
+            .is_none()
+            || !model.has_active_file_transfers()
+    );
+}

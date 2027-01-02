@@ -122,6 +122,25 @@ pub struct HostBridge {
     pub model: SharedModel,
 }
 
+static MCP_TRANSFER_WAIT_TIMEOUT: std::sync::Mutex<Option<std::time::Duration>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only override for the MCP copy wait deadline so timeout behavior can be exercised without
+/// waiting two minutes.
+#[cfg(test)]
+pub(crate) fn set_mcp_transfer_wait_timeout_for_test(timeout: Option<std::time::Duration>) {
+    *MCP_TRANSFER_WAIT_TIMEOUT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = timeout;
+}
+
+fn mcp_transfer_wait_timeout() -> std::time::Duration {
+    MCP_TRANSFER_WAIT_TIMEOUT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or(std::time::Duration::from_secs(120))
+}
+
 fn lock(model: &SharedModel) -> std::sync::MutexGuard<'_, Model> {
     model
         .lock()
@@ -321,9 +340,25 @@ impl rc_agent::FileManagerHost for HostBridge {
             let mut model = lock(&self.model);
             model.note_external_transfer_started();
         }
-        let finished = service
-            .wait_for_job(id)
-            .map_err(|error| error.to_string())?;
+        let wait_timeout = mcp_transfer_wait_timeout();
+        let finished = match service
+            .wait_for_job_timeout(id, wait_timeout)
+            .map_err(|error| error.to_string())?
+        {
+            rc_runtime::file_transfers::TransferWaitOutcome::Finished(job) => job,
+            rc_runtime::file_transfers::TransferWaitOutcome::TimedOut { job, .. } => {
+                // A caller timeout is not proof of failure or cancellation. Keep the job
+                // discoverable by its exact id and never resubmit/duplicate it.
+                let mut model = lock(&self.model);
+                model.note_external_transfer_started();
+                return Err(format!(
+                    "transfer job #{} is still {} (wait timed out after {}s); it was not stopped, failed or duplicated",
+                    id,
+                    job.record.state.code(),
+                    wait_timeout.as_secs()
+                ));
+            }
+        };
         crate::model::file_transfers::call_transfer_after_wait_hook(id, &finished);
         let outcome = {
             let mut model = lock(&self.model);
@@ -613,6 +648,8 @@ mod tests {
         fn drop(&mut self) {
             crate::model::file_transfers::set_transfer_after_wait_hook_for_test(None);
             rc_runtime::file_transfers::set_cleanup_hook_for_test(None);
+            rc_core::ops::set_publication_hook_for_test(None);
+            crate::agent_host::set_mcp_transfer_wait_timeout_for_test(None);
         }
     }
 
@@ -839,6 +876,211 @@ mod tests {
             source_root.join("one.txt").exists(),
             "cancelled cleanup keeps the source entry"
         );
+    }
+
+    #[test]
+    fn mcp_copy_timeout_keeps_job_discoverable_without_duplicate_or_failure() {
+        use rc_core::ops::PublicationPoint;
+        let _guard = MCP_HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _reset = ResetMcpHooks;
+        let (dir, host) = fixture();
+        let service = lock(&host.model).transfer_service().unwrap();
+        let owner = lock(&host.model).transfer_owner();
+        service.set_dispatch_limits_for_test(1, 1);
+        let block_src = dir.path().join("mcp-block.bin");
+        write_file_bytes(&block_src, b"blocker");
+        let block_dest = dir.path().join("mcp-block-dest");
+        std::fs::create_dir_all(&block_dest).unwrap();
+        let mut request = rc_runtime::file_transfers::TransferRequest::new(
+            rc_runtime::file_transfers::TransferKind::Copy,
+            vec![block_src],
+            block_dest.clone(),
+        );
+        request.options.max_attempts = 1;
+        let blocker = service
+            .create_job(&owner, request, 1_984_000_000)
+            .unwrap()
+            .id();
+        let gate = Arc::new((Mutex::new((false, false)), std::sync::Condvar::new()));
+        let gate_hook = gate.clone();
+        let target = block_dest.join("mcp-block.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point == PublicationPoint::AfterFinalExistenceCheck && path == target.as_path() {
+                let (lock, cv) = &*gate_hook;
+                let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+                state.0 = true;
+                cv.notify_all();
+                while !state.1 {
+                    let (guard, _) = cv
+                        .wait_timeout(state, std::time::Duration::from_millis(100))
+                        .unwrap_or_else(|p| p.into_inner());
+                    state = guard;
+                }
+            }
+        })));
+        service.start_job(&owner, blocker, 1_984_000_001).unwrap();
+        {
+            let (lock, cv) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !state.0 && std::time::Instant::now() < deadline {
+                let (guard, _) = cv
+                    .wait_timeout(state, std::time::Duration::from_millis(50))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+            assert!(state.0, "blocker reached publication barrier");
+        }
+        set_mcp_transfer_wait_timeout_for_test(Some(std::time::Duration::from_millis(150)));
+        let doc_src = dir.path().join("mcp-doc.txt");
+        write_file_bytes(&doc_src, b"urgent-doc");
+        let out = dir.path().join("mcp-timeout-out");
+        std::fs::create_dir_all(&out).unwrap();
+        let out_string = out.to_string_lossy().to_string();
+        let doc_string = doc_src.to_string_lossy().to_string();
+        let host_for_thread = HostBridge {
+            model: host.model.clone(),
+        };
+        let handle = std::thread::spawn(move || {
+            host_for_thread.copy(&[doc_string], &out_string, false, false)
+        });
+        // Wait until the queued MCP job exists, then prove the model lock is free while it waits.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lock_available = loop {
+            if service
+                .list_jobs(&owner)
+                .map(|jobs| jobs.len())
+                .unwrap_or(0)
+                >= 2
+                && let Ok(mut model) = host.model.try_lock()
+            {
+                model.poll_transfers();
+                break true;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "MCP job should be queued behind blocker"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let outcome = handle.join().unwrap();
+        assert!(
+            lock_available,
+            "waiting MCP copy must not hold the shared model lock"
+        );
+        let error = outcome.expect_err("queued copy times out without claiming success");
+        assert!(error.contains("transfer job #"), "{error}");
+        assert!(error.contains("not stopped"), "{error}");
+        let jobs = service.list_jobs(&owner).unwrap();
+        assert_eq!(jobs.len(), 2, "timeout must not duplicate or fail the job");
+        let doc_job = jobs
+            .iter()
+            .find(|job| job.record.id != blocker)
+            .expect("doc job");
+        assert_eq!(
+            doc_job.record.state,
+            rc_runtime::file_transfers::TransferJobState::Queued
+        );
+        assert!(doc_job.record.submitted);
+        assert!(!out.join("mcp-doc.txt").exists());
+        {
+            let (lock, cv) = &*gate;
+            lock.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+            cv.notify_all();
+        }
+        let finished = service.wait_for_job(doc_job.record.id).unwrap();
+        assert_eq!(
+            finished.record.state,
+            rc_runtime::file_transfers::TransferJobState::Completed
+        );
+        assert_eq!(
+            std::fs::read(out.join("mcp-doc.txt")).unwrap(),
+            b"urgent-doc"
+        );
+        assert_eq!(service.list_jobs(&owner).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn concurrent_gui_and_mcp_submissions_report_correct_counts_per_job() {
+        use crate::model::dialogs::TransferDialogState;
+        use rc_core::ops::OverwriteMode;
+        let _guard = MCP_HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _reset = ResetMcpHooks;
+        let (dir, host) = fixture();
+        let service = lock(&host.model).transfer_service().unwrap();
+        let owner = lock(&host.model).transfer_owner();
+        service.set_dispatch_limits_for_test(2, 1);
+        let out = dir.path().join("mcp-gui-out");
+        std::fs::create_dir_all(&out).unwrap();
+        let state = {
+            let mut model = lock(&host.model);
+            model.left.selection.set(["a.txt"]);
+            let destination = out.to_string_lossy().to_string();
+            TransferDialogState {
+                ask_overwrite: false,
+                background: true,
+                overwrite: OverwriteMode::Overwrite,
+                ..TransferDialogState::new(false, model.selected_paths(), destination)
+            }
+        };
+        {
+            let mut model = lock(&host.model);
+            assert!(model.start_transfer_async(&state, false));
+        }
+        let mcp_source = dir.path().join("b.log").to_string_lossy().to_string();
+        let out_string = out.to_string_lossy().to_string();
+        let host_for_thread = HostBridge {
+            model: host.model.clone(),
+        };
+        let handle = std::thread::spawn(move || {
+            host_for_thread.copy(&[mcp_source], &out_string, false, false)
+        });
+        let mcp_result = handle.join().unwrap().expect("MCP copy succeeds");
+        assert_eq!(mcp_result.files, 1);
+        assert_eq!(mcp_result.bytes, 5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let (pending, busy) = {
+                let mut model = lock(&host.model);
+                model.poll_transfers();
+                (model.has_pending_transfer_plans(), model.is_busy())
+            };
+            if !pending && !busy && out.join("a.txt").exists() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "GUI job should finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(out.join("b.log")).unwrap(), b"world");
+        let jobs = service.list_jobs(&owner).unwrap();
+        assert_eq!(jobs.len(), 2);
+        for job in &jobs {
+            assert_eq!(
+                job.record.state,
+                rc_runtime::file_transfers::TransferJobState::Completed
+            );
+            assert_eq!(job.succeeded_items, 1);
+            let source = job.items[0]
+                .source_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            let expected = if source == "a.txt" {
+                b"hello"
+            } else {
+                b"world"
+            };
+            assert_eq!(job.bytes_done, expected.len() as u64);
+            assert_eq!(job.failed_items, 0);
+        }
     }
 }
 

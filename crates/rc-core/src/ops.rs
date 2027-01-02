@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Shared cancellation and pause flag. Workers consult it between chunks and items so a paused
 /// job stops writing promptly without losing its place; cancellation is distinct from pausing.
@@ -62,6 +62,75 @@ impl CancelToken {
         } else {
             Ok(())
         }
+    }
+}
+
+/// Live-transfer pacing limit shared between the durable worker and its control API. A value of
+/// zero (or an unset control) means unlimited. `set_initial_if_unset` lets a fresh worker adopt
+/// the persisted requested limit without overwriting a newer edit that raced worker startup.
+#[derive(Debug)]
+pub struct RateLimitControl {
+    configured: AtomicBool,
+    limit_bytes_per_sec: AtomicU64,
+}
+
+impl RateLimitControl {
+    pub fn new() -> Self {
+        Self {
+            configured: AtomicBool::new(false),
+            limit_bytes_per_sec: AtomicU64::new(0),
+        }
+    }
+
+    pub fn with_limit(limit: Option<u64>) -> Self {
+        let control = Self::new();
+        control.set_limit(limit);
+        control
+    }
+
+    pub fn set_limit(&self, limit: Option<u64>) {
+        self.limit_bytes_per_sec
+            .store(limit.unwrap_or(0), Ordering::SeqCst);
+        self.configured.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_initial_if_unset(&self, limit: Option<u64>) {
+        if self
+            .configured
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.limit_bytes_per_sec
+                .store(limit.unwrap_or(0), Ordering::SeqCst);
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.configured.load(Ordering::SeqCst)
+    }
+
+    pub fn limit(&self) -> Option<u64> {
+        if !self.is_configured() {
+            return None;
+        }
+        match self.limit_bytes_per_sec.load(Ordering::SeqCst) {
+            0 => None,
+            value => Some(value),
+        }
+    }
+
+    pub fn effective_limit(&self, fallback: Option<u64>) -> Option<u64> {
+        if self.is_configured() {
+            self.limit()
+        } else {
+            fallback.filter(|limit| *limit > 0)
+        }
+    }
+}
+
+impl Default for RateLimitControl {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -336,6 +405,10 @@ pub struct TransferOptions {
     pub buffer_size: usize,
     /// Optional pacing limit for staged writes.
     pub rate_limit_bytes_per_sec: Option<u64>,
+    /// Optional live pacing control. When present it overrides
+    /// `rate_limit_bytes_per_sec` once configured and lets a running job's limit be changed
+    /// between staging chunks (within one chunk plus the 20 ms pacer wake bound).
+    pub rate_limit_control: Option<Arc<RateLimitControl>>,
     /// Test-only fault injection.
     pub fault: Option<TransferFault>,
     /// Test-only: simulate a genuine cross-device move even on the same volume.
@@ -361,6 +434,7 @@ impl Default for TransferOptions {
             verify: false,
             buffer_size: 256 * 1024,
             rate_limit_bytes_per_sec: None,
+            rate_limit_control: None,
             fault: None,
             force_cross_device: false,
             expected_target: None,
@@ -957,7 +1031,7 @@ pub fn stage_file_copy(
     let buffer_size = opts.buffer_size.max(1);
     let mut buf = vec![0u8; buffer_size];
     let mut written = 0u64;
-    let started = std::time::Instant::now();
+    let mut pacing = RatePacing::new(opts.rate_limit_bytes_per_sec);
     let write_result: CoreResult<()> = (|| {
         loop {
             cancel.checkpoint()?;
@@ -979,9 +1053,12 @@ pub fn stage_file_copy(
                     ..Progress::default()
                 });
             }
-            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
-                pace_rate(written, limit, started, cancel)?;
-            }
+            pacing.pace(
+                written,
+                opts.rate_limit_bytes_per_sec,
+                opts.rate_limit_control.as_deref(),
+                cancel,
+            )?;
         }
         if opts.fault == Some(TransferFault::CorruptWrittenData) {
             output.sync_all().map_err(|e| CoreError::io(dest, e))?;
@@ -1161,7 +1238,7 @@ pub fn stage_append_file(
     let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
     let mut buf = vec![0u8; opts.buffer_size.max(1)];
     let mut written = 0u64;
-    let started = std::time::Instant::now();
+    let mut pacing = RatePacing::new(opts.rate_limit_bytes_per_sec);
     let write_result: CoreResult<()> = (|| {
         loop {
             cancel.checkpoint()?;
@@ -1183,9 +1260,12 @@ pub fn stage_append_file(
                     ..Progress::default()
                 });
             }
-            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
-                pace_rate(written, limit, started, cancel)?;
-            }
+            pacing.pace(
+                written,
+                opts.rate_limit_bytes_per_sec,
+                opts.rate_limit_control.as_deref(),
+                cancel,
+            )?;
         }
         if opts.fault == Some(TransferFault::CorruptWrittenData) {
             use std::io::{Seek, SeekFrom};
@@ -1277,21 +1357,55 @@ fn fault_write_error(fault: TransferFault, dest: &Path) -> CoreResult<()> {
     }
 }
 
-fn pace_rate(
-    written: u64,
-    limit: u64,
-    started: std::time::Instant,
-    cancel: &CancelToken,
-) -> CoreResult<()> {
-    let expected = std::time::Duration::from_secs_f64(written as f64 / limit as f64);
-    loop {
-        cancel.checkpoint()?;
-        let now = started.elapsed();
-        if now >= expected {
-            return Ok(());
+struct RatePacing {
+    limit: Option<u64>,
+    baseline_written: u64,
+    baseline: std::time::Instant,
+}
+
+impl RatePacing {
+    fn new(limit: Option<u64>) -> Self {
+        Self {
+            limit: limit.filter(|value| *value > 0),
+            baseline_written: 0,
+            baseline: std::time::Instant::now(),
         }
-        let remaining = expected - now;
-        std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+    }
+
+    /// Pace staged writes against the current limit. A limit change starts a new accounting
+    /// baseline at the current byte count, so lowering takes effect from the next chunk without
+    /// retroactive debt, and raising/removing the limit stops sleeping within one 20 ms wake.
+    /// The maximum overshoot is one copy buffer chunk plus the 20 ms wake latency.
+    fn pace(
+        &mut self,
+        written: u64,
+        fallback_limit: Option<u64>,
+        control: Option<&RateLimitControl>,
+        cancel: &CancelToken,
+    ) -> CoreResult<()> {
+        loop {
+            cancel.checkpoint()?;
+            let current = control
+                .map(|control| control.effective_limit(fallback_limit))
+                .unwrap_or(fallback_limit)
+                .filter(|limit| *limit > 0);
+            if current != self.limit {
+                self.limit = current;
+                self.baseline = std::time::Instant::now();
+                self.baseline_written = written;
+            }
+            let Some(limit) = self.limit else {
+                return Ok(());
+            };
+            let bytes = written.saturating_sub(self.baseline_written);
+            let expected = std::time::Duration::from_secs_f64(bytes as f64 / limit as f64);
+            let elapsed = self.baseline.elapsed();
+            if elapsed >= expected {
+                return Ok(());
+            }
+            let remaining = expected - elapsed;
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+        }
     }
 }
 
