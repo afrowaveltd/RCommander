@@ -1,3 +1,63 @@
+## 2027-01-02 — CORE.UX.3 real transfer priority and responsive controls delivered
+
+Implemented on short-lived branch `feat/core-ux-3-priority-dispatch` from `main` `181efeba`
+(after PR #113 / squash `1672b653`): separate safety commit `d66d93ca` (no-replace hard-link
+fallback preserves concurrent source/destination replacements with identity-bound private
+same-directory claims and profile-reopen recovery), implementation commit `1ea04be1`, test-only
+follow-up `ef070bd6` counting both `document_initialized` and `document_adopted` in the existing
+Orders concurrent-document test. Report, reproduced findings, observed dispatch order, benchmarks
+and limits: [Docs/COREUX3-PriorityAndResponsiveControls-2027-01-02.md](Docs/COREUX3-PriorityAndResponsiveControls-2027-01-02.md).
+
+- **Fallback safety (commit `d66d93ca`).** Native Linux `renameat2(RENAME_NOREPLACE)` and Windows
+  `MoveFileExW` without replace kept as primary; forced-fallback deterministic barriers
+  (`AfterLink`, `BeforeSourceRemoval`, `BeforePrivateCleanup`) reproduce and prove preservation of
+  editor source replacement and competing destination/rollback names; runtime test
+  `fallback_claim_source_replacement_preserves_both_and_recovers_after_reopen` preserves version 1
+  at destination and version 2 at source, journals `cleanup_claim_path`, and recovers across reopen
+  with `source_changed_after_publish` and both paths; legacy v20–v22 tests green.
+- **Real priority + bounded dispatch.** `FileTransferService` now uses 2 global workers / 1 per
+  known volume bottleneck, conservative shared `topology:unknown` fallback, 0–9 priority with
+  deterministic created/id tie-break and aging fairness (one level per 2 higher-priority skips,
+  bound 18 dispatches), safe verified-file-boundary yields preserving finished items without
+  recopying, queue reasons/large-file notice, planned-vs-submitted separation, slot release for
+  paused/retry/unavailable work, revalidation on resume, and live-instance executor lease protection
+  in startup reconciliation. Acceptance workload 1 observed order `low1.bin, urgent.txt,
+  medium.txt, low2.bin`; workload 2 independent destinations ran concurrently (max 2), paused work
+  released capacity without auto-restart until explicit resume; workload 3 fairness order
+  `blockfair, urgent-00…16, lowfair, urgent-17…29` (low published at index 18).
+- **Trustworthy controls.** Optimistic `save_record` CAS rejects stale saves
+  (`transfer_revision_conflict`), prevents lost updates/revision regression/completed resurrection;
+  requested vs effective settings; live `RateLimitControl` lowering/raising/removal verified on
+  real throttled large files and many small files with persistence after reopen and responsive
+  pause/stop; cooperative planning cancellation between entries/before commit plus late-result stop
+  (never copies); `wait_for_job_timeout` bounded; MCP timeout reports exact job id/state without
+  failure/retry/duplication. Transfer manager planning-cancel/queue/effective controls and EN/CS/AR
+  keys in both locale trees; `Docs/File operations/{en,cs}.md` updated. AI remains optional; no
+  permission expansion; MCP/CLI priority/rate parity not claimed.
+- **Local verification (`1ea04be1` production tree + `ef070bd6` test-only fix).** Windows 11 stable
+  Rust, `--offline --locked`, isolated profiles: focused coreux3 13 passed/1 ignored manual
+  benchmark; `file_transfers::tests` 57 passed/2 ignored; i18n_keys 8 passed; `cargo fmt --all --
+  --check` exit 0; strict workspace Clippy exit 0; workspace tests 101 suites/5072 passed/0 failed/
+  47 ignored; all-targets 87 suites/5049 passed/0 failed/47 ignored; Windows GNU cross-check exit 0
+  (2m19s); release build exit 0 (9m22s). Benchmarks on real local NTFS storage (OS cache not
+  dropped): 64 MiB direct copy 891.3 MiB/s vs durable queue 812.2 MiB/s (verify 640.9 MiB/s);
+  1,000×4 KiB baseline 398 files/s vs queue 83 files/s (pre-existing per-item journal overhead);
+  same-volume two-job bounded 616.4 MiB/s vs simulated legacy unbounded 817.6 MiB/s. Limits:
+  topology inferred from volume identity, priority waits for file boundary/large file, cooperative
+  cancellation, no real USB/network/manual RTL click-through, no model download/release.
+- **Hosted CI, merge and main.** PR [#114](https://github.com/afrowaveltd/RCommander/pull/114) head
+  `ef070bd67ce758e231c470d4ebd9458a86a4e4e7` passed Quality gates
+  [run 53284360732](https://github.com/afrowaveltd/RCommander/actions/runs/53284360732)
+  (Linux workspace incl. tests/Clippy/release success; Windows authentication guard success;
+  optional Real SFTP, Headless UI snapshots and Windows test build skipped). Earlier run
+  `53283351296` on `1ea04be1` failed Linux only on the existing Orders concurrent-document
+  event-count test; test-only `ef070bd6` fixed it. Squash-merged into `main` as
+  `1d886a74768325f7f24e1eb15da186d736999fd7`; local `main` fetched/verified; branch deleted locally
+  and remotely. Preserved unrelated `Docs/TokenHouse-2026-12-29.md` modification and untracked
+  `hermes-backup-2026-12-26-012521-ad77c0a0.zip` / `package-lock.json` untouched. CORE.UX remains
+  incomplete; broader CLI/MCP expansion, parity audit, local AI diagnostics, hardware benchmarks and
+  WOPS stay separate.
+
 ## 2027-01-01 — CORE.UX.2 concurrent last-operation delivery and main verification
 
 [PR #113](https://github.com/afrowaveltd/RCommander/pull/113) final head

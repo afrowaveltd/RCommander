@@ -1,3 +1,76 @@
+# 2027-01-02 — CORE.UX.3 real transfer priority and responsive controls handoff
+
+**Original goal.** Deliver CORE.UX.3 after PR #113: close the narrow no-replace fallback safety
+gap first in a separate commit, make priority drive real bounded transfer work with safe file
+boundaries/queue diagnostics/fairness/planned-vs-submitted separation, and make existing controls
+trustworthy (revision-safe edits, requested vs effective settings, live rate pacing, planning
+cancellation, bounded waits/MCP timeout without duplicates). Keep AI optional, preserve unrelated
+work and deliver through PR/CI/main with a Czech report.
+
+**Branch / commits / integration.** Short-lived branch `feat/core-ux-3-priority-dispatch` from
+`main` `181efeba` (after PR #113 squash `1672b653`): `d66d93ca` separate fallback-safety commit;
+`1ea04be1` bounded dispatcher/controls/tests/locales/help/report; `ef070bd6` test-only Orders
+concurrent-document event-count fix. PR [#114](https://github.com/afrowaveltd/RCommander/pull/114)
+head `ef070bd67ce758e231c470d4ebd9458a86a4e4e7` passed hosted Quality gates
+[run 53284360732](https://github.com/afrowaveltd/RCommander/actions/runs/53284360732)
+(Linux workspace success including tests/Clippy/release; Windows authentication guard success;
+optional Real SFTP, Headless UI snapshots and Windows test build skipped). Squash-merged into
+`main` as `1d886a74768325f7f24e1eb15da186d736999fd7`; local `main` fetched and verified; branch
+deleted locally and remotely. Preserved unrelated local `Docs/TokenHouse-2026-12-29.md`
+modification and untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` / `package-lock.json`
+untouched.
+
+**Changed files / decisions.** `crates/rc-core/src/ops.rs` (fallback hooks/identity-bound private
+claims, `RateLimitControl`/`RatePacing`, requested rate option, fallback tests);
+`crates/rc-runtime/src/file_transfers.rs` + `tests.rs` (dispatcher limits/resources/fairness/
+yield, queue reasons, executor lease reconciliation, CAS `save_record`, cancellable planning,
+bounded wait outcome, live rate wiring, acceptance/regression tests);
+`crates/rcommander/src/{agent_host.rs,model/file_transfers.rs,model/tests.rs,ui/transfer_window.rs}`
+(MCP timeout reporting, planning cancel/late-result stop, effective vs requested UI, queue/large
+file labels); locale EN/CS/AR both trees; `crates/rcommander/tests/i18n_keys.rs`;
+`Docs/File operations/{en,cs}.md`; `Docs/COREUX3-PriorityAndResponsiveControls-2027-01-02.md`;
+`ImplementationPlan.md`; `crates/rc-runtime/src/orders/docs/tests.rs` (test-only event count).
+Design: 2 global workers, 1 per known `vol:{volume_identity}` bottleneck, shared
+`topology:unknown` fallback, priority 0–9 with created_at/id tie-break and fairness aging
+(bound 18 higher-priority dispatches), priority applied only at verified file boundaries with
+yield/resume without rewriting succeeded items, planned jobs never auto-start, paused/retry jobs
+release slots, startup reconcile skips live-instance executor leases, live rate changes within
+pacer wake/chunk, planning cancel stops enumeration/late job before copying, MCP timeout never
+fails/stops/retries/duplicates.
+
+**Observed acceptance order.** Workload 1 one-slot large multi-file + urgent/medium:
+`["low1.bin","urgent.txt","medium.txt","low2.bin"]`; equal/reprioritization:
+`["block.bin","c.bin","a.bin","b.bin"]`; fairness continuous urgent arrivals:
+`blockfair.bin, urgent-00…urgent-16, lowfair.bin, urgent-17…urgent-29` (low at index 18 after 18
+higher-priority dispatches, one urgent yielding at its boundary). Independent destinations reached
+concurrent publication (max_running 2); disconnected/user-paused jobs stayed Paused until explicit
+resume and resumed once; simulated crash reopen reconciled Paused/interrupted and resumed exact
+bytes; MCP timeout test kept queued job discoverable/submitted and completed once after release.
+
+**Test commands/results.** Windows 11 stable Rust, `--offline --locked`, isolated disposable
+profiles: focused `coreux3_dispatch_tests` 13 passed/0 failed/1 ignored manual benchmark;
+`file_transfers::tests` 57 passed/0 failed/2 ignored; `i18n_keys` 8 passed; `cargo fmt --all --
+--check` exit 0; strict Clippy (`--workspace --all-targets -- -D warnings`) exit 0; workspace
+tests on `1ea04be1` 101 suites / 5072 passed / 0 failed / 47 ignored; all-targets on `1ea04be1`
+87 suites / 5049 passed / 0 failed / 47 ignored; Windows GNU cross-check exit 0 (2m19s); release
+build exit 0 (9m22s) from identical production sources; test-only `ef070bd6` focused Orders test
+passed and hosted CI green. Benchmarks: direct 64 MiB 891.3 MiB/s vs durable queue 812.2 MiB/s
+(verify 640.9), 1,000×4 KiB 398 vs 83 files/s (existing durable overhead); same-volume two-job
+bounded 616.4 MiB/s vs simulated legacy unbounded 817.6 MiB/s.
+
+**Deliverables / risks / unverified.** Report, plan/status/handoff entries, updated EN/CS help,
+locale keys both trees, code/tests, PR #114 merged and main verified. Known limits: volume-identity
+topology inference with conservative unknown fallback; priority changes wait for the current
+verified file boundary (large-file notice at ≥4 MiB); cooperative OS-call cancellation; pacer
+bound does not preempt a blocking OS write; MCP/CLI priority/rate parity not exposed (MCP only
+timeout reporting changed; CLI has no copy/move); fallback requires working hard links and refuses
+safely when unavailable; no real USB/network hardware test, no manual GUI/RTL click-through, no
+model download or release. No blockers; CORE.UX not complete.
+
+**Next recommended step.** Owner review of PR #114/COREUX3 report, then the next dependency-ready
+CORE.UX slice; keep broader CLI/MCP expansion, global parity audit, local AI diagnostics, hardware
+benchmarks and WOPS separate.
+
 # 2027-01-01 — CORE.UX.2 concurrent changes at the last operation handoff
 
 **Goal.** Address the three focused follow-up cases after PR #112 / `ed453486`: a same-name

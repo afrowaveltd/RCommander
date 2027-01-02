@@ -237,9 +237,32 @@ profiles/roots on the available local NTFS storage; OS page cache not dropped; `
 
 ## 6. Verification
 
-Focused: `cargo test --offline --locked -p rc-runtime --lib coreux3_dispatch_tests` — 13 passed,
-0 failed, 1 ignored manual benchmark; full `file_transfers::tests` — 55 passed, 0 failed, 1 ignored
-before the final two tests, updated counts in status/handoff after final gates. Locale parity
-`cargo test --offline --locked -p rcommander --test i18n_keys` — 8 passed. Final workspace gates,
-Windows GNU cross-check, release build, PR/CI and main verification are recorded in
-`ImplementationStatus.md` and `DevelopmentHandoff.md`.
+Local gates ran on the implementation tree `1ea04be1` (with separate fallback safety commit
+`d66d93ca` before it); the only later code change `ef070bd6` is test-only: it counts both
+`document_initialized` and `document_adopted` in the existing Orders concurrent-document test
+after hosted Linux exposed that legitimate adoption interleaving (no product behavior changed;
+focused local test passed and hosted CI re-ran green on `ef070bd6`). Windows 11, stable Rust,
+`--offline --locked`, isolated temporary profiles/directories:
+
+- Focused `cargo test --offline --locked -p rc-runtime --lib coreux3_dispatch_tests` — 13 passed,
+  0 failed, 1 ignored manual benchmark; full `file_transfers::tests` — 57 passed, 0 failed,
+  2 ignored manual benchmarks (final tree `ef070bd6`).
+- `cargo test --offline --locked -p rcommander --test i18n_keys` — 8 passed (locale parity across
+  both EN/CS trees and new EN/CS/AR both-tree key test + AR RTL assertion).
+- `cargo fmt --all -- --check` — exit 0; strict Clippy after test-only fix — exit 0.
+- `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --offline --locked --workspace` — exit 0: **101 suites, 5072 passed, 0 failed,
+  47 ignored** (`1ea04be1`).
+- `cargo test --offline --locked --workspace --all-targets` — exit 0: **87 suites, 5049 passed,
+  0 failed, 47 ignored** (`1ea04be1`).
+- `cargo check --offline --locked --workspace --all-targets --target x86_64-pc-windows-gnu` —
+  exit 0 (2m19s); `cargo build --offline --locked --workspace --release` — exit 0 (9m22s) on the
+  identical production sources (`1ea04be1`; `ef070bd6` touched only a test file).
+- Hosted PR #114 head `ef070bd67ce758e231c470d4ebd9458a86a4e4e7`: Quality gates
+  [run 53284360732](https://github.com/afrowaveltd/RCommander/actions/runs/53284360732) completed
+  successful (Linux workspace including tests/Clippy/release; Windows authentication guard
+  successful; optional Real SFTP, Headless UI snapshots and Windows test build skipped). Earlier
+  run `53283351296` on `1ea04be1` failed Linux only on the existing Orders concurrent-document
+  event-count test; the test-only fix above made the rerun green. Squash-merged into `main` as
+  `1d886a74768325f7f24e1eb15da186d736999fd7`; local/remote `main` fetched and verified; branch
+  deleted locally and on the remote.
