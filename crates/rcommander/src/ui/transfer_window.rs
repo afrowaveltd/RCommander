@@ -7,7 +7,9 @@
 use crate::model::Model;
 use crate::theme::Palette;
 use egui::{Context, RichText};
-use rc_runtime::file_transfers::{TransferBulkAction, TransferItemState, TransferJobState};
+use rc_runtime::file_transfers::{
+    FileTransferJobSummary, TransferBulkAction, TransferItemState, TransferJobState,
+};
 
 /// One row of the manager, snapshotted so the model is not borrowed while the window draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,18 +37,22 @@ pub fn rows(model: &Model) -> Vec<TransferRow> {
             state_label: "transfer.state.running".to_string(),
         })
         .collect();
-    for job in &model.file_transfer_jobs {
-        if job.record.state == TransferJobState::Completed {
+    for summary in &model.file_transfer_summaries {
+        if summary.record.state == TransferJobState::Completed {
             continue;
         }
-        let fraction = job.fraction();
         rows.push(TransferRow {
-            id: job.record.id,
-            kind: job.record.kind.label_key().to_string(),
-            fraction,
-            current_file: job.current_file(),
-            files_done: job.succeeded_items + job.skipped_items + job.failed_items,
-            state_label: job.record.state.label_key().to_string(),
+            id: summary.record.id,
+            kind: summary.record.kind.label_key().to_string(),
+            fraction: summary.fraction(),
+            current_file: model
+                .file_transfer_service
+                .as_ref()
+                .and_then(|service| service.live_progress(summary.record.id))
+                .map(|(_, current)| current)
+                .unwrap_or_default(),
+            files_done: summary.succeeded_items + summary.skipped_items + summary.failed_items,
+            state_label: summary.record.state.label_key().to_string(),
         });
     }
     rows
@@ -64,6 +70,7 @@ struct Actions {
     priority: Option<(u64, u8)>,
     rate: Option<(u64, Option<u64>)>,
     bulk: Option<(u64, TransferBulkAction)>,
+    toggle_detail: Option<u64>,
 }
 
 fn actions_for(
@@ -154,12 +161,7 @@ fn rate_label(model: &Model, limit: Option<u64>) -> String {
     }
 }
 
-fn job_detail(
-    ui: &mut egui::Ui,
-    model: &Model,
-    job: &rc_runtime::file_transfers::FileTransferJob,
-    palette: &Palette,
-) {
+fn job_detail(ui: &mut egui::Ui, model: &Model, job: &FileTransferJobSummary, palette: &Palette) {
     ui.label(
         RichText::new(format!(
             "#{} {} — {}",
@@ -207,15 +209,12 @@ fn job_detail(
     {
         ui.label(RichText::new(text).small().color(palette.warning));
     }
-    if let Some(item) = job.items.iter().find(|item| {
-        item.state == TransferItemState::Running
-            && item.size_bytes >= rc_runtime::file_transfers::LARGE_FILE_BOUNDARY_NOTICE_BYTES
-    }) {
+    if job.running_file_bytes >= rc_runtime::file_transfers::LARGE_FILE_BOUNDARY_NOTICE_BYTES {
         ui.label(
             RichText::new(format!(
                 "{} ({})",
                 model.t("transfer.note.large_file"),
-                rc_core::format::format_size_bytes(item.size_bytes)
+                rc_core::format::format_size_bytes(job.running_file_bytes)
             ))
             .small()
             .color(palette.warning),
@@ -372,10 +371,66 @@ fn exception_panel(
     });
 }
 
+fn item_state_key(state: TransferItemState) -> &'static str {
+    match state {
+        TransferItemState::Queued => "transfer.item_state.queued",
+        TransferItemState::Running => "transfer.item_state.running",
+        TransferItemState::Succeeded => "transfer.item_state.succeeded",
+        TransferItemState::Skipped => "transfer.item_state.skipped",
+        TransferItemState::Failed => "transfer.item_state.failed",
+        TransferItemState::Published => "transfer.item_state.published",
+        TransferItemState::NotRun => "transfer.item_state.not_run",
+    }
+}
+
+/// Full item rows loaded on demand by the user's Details toggle (bounded preview).
+fn transfer_detail_panel(
+    ui: &mut egui::Ui,
+    model: &Model,
+    job: &rc_runtime::file_transfers::FileTransferJob,
+    palette: &Palette,
+) {
+    ui.label(RichText::new(model.t("transfer.details.title")).strong());
+    let shown = job.items.iter().take(40);
+    for item in shown {
+        ui.label(
+            RichText::new(format!(
+                "#{} {} · {} · {}",
+                item.item_id,
+                model.t(item_state_key(item.state)),
+                rc_core::format::format_size_bytes(item.size_bytes),
+                item.source_path.display()
+            ))
+            .small(),
+        );
+        if let Some(message) = &item.error_message {
+            ui.label(
+                RichText::new(error_label(
+                    model,
+                    item.error_code.as_deref().unwrap_or("failed"),
+                    message,
+                ))
+                .small()
+                .color(palette.warning),
+            );
+        }
+    }
+    if job.items.len() > 40 {
+        ui.label(
+            RichText::new(format!(
+                "{} {}",
+                model.t("transfer.exceptions.more"),
+                job.items.len().saturating_sub(40)
+            ))
+            .small(),
+        );
+    }
+}
+
 /// Draw the transfer manager; returns true when the window should close.
 pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
     let rows_snapshot = rows(model);
-    let jobs_snapshot = model.file_transfer_jobs.clone();
+    let summaries_snapshot = model.file_transfer_summaries.clone();
     let pending_plans = model.pending_transfer_plan_ids();
     let mut open = true;
     let mut actions = Actions::default();
@@ -384,15 +439,16 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
         .resizable(true)
         .default_size([760.0, 480.0])
         .show(ctx, |ui| {
-            let active_jobs: Vec<_> = jobs_snapshot
+            let active_jobs: Vec<&FileTransferJobSummary> = summaries_snapshot
                 .iter()
                 .filter(|job| job.record.state != TransferJobState::Completed)
                 .collect();
-            let completed_jobs: Vec<_> = jobs_snapshot
+            let completed_jobs: Vec<&FileTransferJobSummary> = summaries_snapshot
                 .iter()
                 .filter(|job| job.record.state == TransferJobState::Completed)
                 .collect();
-            if rows_snapshot.is_empty() && jobs_snapshot.is_empty() && pending_plans.is_empty() {
+            if rows_snapshot.is_empty() && summaries_snapshot.is_empty() && pending_plans.is_empty()
+            {
                 ui.label(RichText::new(model.t("panel.empty")).color(palette.hidden));
                 ui.label(
                     RichText::new(model.t("status.ready"))
@@ -448,6 +504,12 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                                     job.record.state,
                                     &mut actions,
                                 );
+                                if ui
+                                    .small_button(model.t("transfer.control.details"))
+                                    .clicked()
+                                {
+                                    actions.toggle_detail = Some(job.record.id);
+                                }
                                 ui.label(model.t("dialog.copy.priority"));
                                 if ui
                                     .add(egui::DragValue::new(&mut priority).range(0..=9))
@@ -491,7 +553,16 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                                 .small()
                                 .color(palette.hidden),
                             );
-                            exception_panel(ui, model, job, palette, &mut actions);
+                            if job.needs_detail()
+                                && let Some(detail) = model.file_transfer_job(job.record.id)
+                            {
+                                exception_panel(ui, model, detail, palette, &mut actions);
+                            }
+                            if model.transfer_detail_expanded(job.record.id)
+                                && let Some(detail) = model.file_transfer_job(job.record.id)
+                            {
+                                transfer_detail_panel(ui, model, detail, palette);
+                            }
                             ui.separator();
                         }
                     }
@@ -507,14 +578,25 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                                     job.record.state,
                                     &mut actions,
                                 );
+                                if ui
+                                    .small_button(model.t("transfer.control.details"))
+                                    .clicked()
+                                {
+                                    actions.toggle_detail = Some(job.record.id);
+                                }
                             });
+                            if model.transfer_detail_expanded(job.record.id)
+                                && let Some(detail) = model.file_transfer_job(job.record.id)
+                            {
+                                transfer_detail_panel(ui, model, detail, palette);
+                            }
                             ui.separator();
                         }
                     }
                     // Legacy OpHandle rows (background delete) not represented as durable jobs.
                     for row in rows_snapshot
                         .iter()
-                        .filter(|row| !jobs_snapshot.iter().any(|job| job.record.id == row.id))
+                        .filter(|row| !summaries_snapshot.iter().any(|job| job.record.id == row.id))
                     {
                         ui.horizontal(|ui| {
                             ui.add(
@@ -565,6 +647,9 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
     }
     if let Some((id, action)) = actions.bulk {
         model.transfer_bulk_action(id, action);
+    }
+    if let Some(id) = actions.toggle_detail {
+        model.transfer_toggle_details(id);
     }
     !open
 }

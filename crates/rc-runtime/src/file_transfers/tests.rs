@@ -4618,7 +4618,7 @@ mod coreux4_bench {
         metrics: super::super::TransferOperationMetrics,
     ) {
         eprintln!(
-            "BENCH4_METRICS scenario={scenario} mode={mode} phase={phase} reads={} writes={} commits={} read_lock_wait_ms={:.2} write_lock_wait_ms={:.2} records_decoded={} rows_decoded={} item_loads={} full_job_loads={} worker_starts={} yields={} boundary_checks={} job_list_calls={} wait_poll_reads={}",
+            "BENCH4_METRICS scenario={scenario} mode={mode} phase={phase} reads={} writes={} commits={} read_lock_wait_ms={:.2} write_lock_wait_ms={:.2} records_decoded={} rows_decoded={} item_loads={} full_job_loads={} worker_starts={} yields={} boundary_checks={} job_list_calls={} job_summary_loads={} wait_poll_reads={}",
             metrics.db.reads,
             metrics.db.writes,
             metrics.db.commits,
@@ -4632,6 +4632,7 @@ mod coreux4_bench {
             metrics.yields,
             metrics.boundary_checks,
             metrics.job_list_calls,
+            metrics.job_summary_loads,
             metrics.wait_poll_reads
         );
     }
@@ -4715,6 +4716,50 @@ mod coreux4_bench {
                             terminal_time = Instant::now();
                             break job;
                         }
+                    }
+                    assert!(polls < 10_000, "poll loop bounded");
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+            "manager" => {
+                // Simulates the CORE.UX.4 manager refresh: cheap index, exact summary for the
+                // active job, completed history reused without re-reading, exact detail once at
+                // terminal reporting.
+                wait_call_ms = 0.0;
+                let mut polls = 0u32;
+                let mut last_summary: Option<FileTransferJobSummary> = None;
+                loop {
+                    polls += 1;
+                    let index = service.list_job_summary_index(&auth).unwrap();
+                    let entry = index.into_iter().find(|entry| entry.id == id);
+                    if let Some(entry) = entry
+                        && entry.state.is_terminal()
+                        && last_summary
+                            .as_ref()
+                            .is_some_and(|summary| summary.record.revision == entry.revision)
+                    {
+                        terminal_time = Instant::now();
+                        let job = service.get_job(&auth, id).unwrap().unwrap();
+                        break job;
+                    }
+                    if let Some(entry) = entry {
+                        let summary = if entry.state.is_terminal() {
+                            if let Some(previous) = last_summary.as_ref()
+                                && previous.record.revision == entry.revision
+                            {
+                                previous.clone()
+                            } else {
+                                service.get_job_summary(&auth, entry.id).unwrap().unwrap()
+                            }
+                        } else {
+                            service.get_job_summary(&auth, entry.id).unwrap().unwrap()
+                        };
+                        if entry.state.is_terminal() {
+                            terminal_time = Instant::now();
+                            let job = service.get_job(&auth, id).unwrap().unwrap();
+                            break job;
+                        }
+                        last_summary = Some(summary);
                     }
                     assert!(polls < 10_000, "poll loop bounded");
                     std::thread::sleep(Duration::from_millis(120));
@@ -5839,5 +5884,465 @@ mod coreux4_dispatch_tests {
             done_low.grouped_exceptions()
         );
         assert_eq!(fs::read(dest.join("low.bin")).unwrap(), b"DATA");
+    }
+}
+
+#[cfg(test)]
+mod coreux4_perf_tests {
+    use super::super::{
+        TransferWaitOutcome, set_dispatch_before_claim_hook_for_test,
+        set_transfer_event_hook_for_test,
+    };
+    use super::*;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct Gate {
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new((false, false)),
+                cv: Condvar::new(),
+            })
+        }
+        fn enter(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 = true;
+            self.cv.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !state.1 {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(50)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+        }
+        fn wait_entered(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            while !state.0 {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(50)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+            true
+        }
+        fn release(&self) {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+            self.cv.notify_all();
+        }
+    }
+
+    struct ResetHooks;
+    impl Drop for ResetHooks {
+        fn drop(&mut self) {
+            rc_core::ops::set_publication_hook_for_test(None);
+            set_transfer_event_hook_for_test(None);
+            set_dispatch_before_claim_hook_for_test(None);
+        }
+    }
+
+    fn create_source_job(
+        service: &FileTransferService,
+        auth: &RoutingAuthorization,
+        sources: Vec<PathBuf>,
+        destination: &Path,
+        priority: u8,
+        now: i64,
+    ) -> u64 {
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, sources, destination.to_path_buf());
+        request.options.priority = priority;
+        request.options.max_attempts = 1;
+        request.options.retry_backoff_ms = 0;
+        service.create_job(auth, request, now).unwrap().id()
+    }
+
+    #[test]
+    fn wait_for_job_uses_notification_and_cheap_state_not_full_job_polls() {
+        let _guard = hook_test_lock();
+        let _reset = ResetHooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("one.bin"), b"ONE");
+        write(&src.join("two.bin"), b"TWO");
+        let id = create_source_job(
+            &service,
+            &auth,
+            vec![src.join("one.bin"), src.join("two.bin")],
+            &dest,
+            5,
+            1_987_000_000,
+        );
+        let gate = Gate::new();
+        let gate_hook = gate.clone();
+        let target = dest.join("one.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point == PublicationPoint::AfterFinalExistenceCheck && path == target {
+                gate_hook.enter();
+            }
+        })));
+        service.start_job(&auth, id, 1_987_000_001).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        service.reset_metrics_for_test();
+        let service_wait = service.clone();
+        let waiter = std::thread::spawn(move || {
+            service_wait
+                .wait_for_job_timeout(id, Duration::from_secs(5))
+                .unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let waiting_metrics = service.metrics_for_test();
+        assert_eq!(
+            waiting_metrics.full_job_loads, 0,
+            "waiting must not materialize the full job at polling frequency"
+        );
+        assert_eq!(
+            waiting_metrics.item_rows_decoded, 0,
+            "waiting must not decode item rows"
+        );
+        assert_eq!(waiting_metrics.job_records_decoded, 0);
+        assert!(
+            waiting_metrics.wait_poll_reads <= 12,
+            "condvar wait bounds cheap checks: {}",
+            waiting_metrics.wait_poll_reads
+        );
+        gate.release();
+        let outcome = waiter.join().unwrap();
+        let job = match outcome {
+            TransferWaitOutcome::Finished(job) => job,
+            other => panic!("expected finished, got {other:?}"),
+        };
+        assert_eq!(job.state(), TransferJobState::Completed);
+        let finished_metrics = service.metrics_for_test();
+        assert_eq!(
+            finished_metrics.full_job_loads, 1,
+            "exact detail loaded once at finish"
+        );
+        assert_eq!(finished_metrics.item_rows_decoded, 2);
+        assert_eq!(job.succeeded_items, 2);
+    }
+
+    #[test]
+    fn wait_in_another_service_instance_uses_bounded_fallback_and_returns_exact_job() {
+        let _guard = hook_test_lock();
+        let _reset = ResetHooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("cross.bin"), b"CROSS");
+        let id = create_source_job(
+            &service,
+            &auth,
+            vec![src.join("cross.bin")],
+            &dest,
+            5,
+            1_987_100_000,
+        );
+        let gate = Gate::new();
+        let gate_hook = gate.clone();
+        let target = dest.join("cross.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point == PublicationPoint::AfterFinalExistenceCheck && path == target {
+                gate_hook.enter();
+            }
+        })));
+        service.start_job(&auth, id, 1_987_100_001).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        let other = reopen_service(&dir);
+        other.reset_metrics_for_test();
+        let other_wait = other.clone();
+        let waiter = std::thread::spawn(move || {
+            other_wait
+                .wait_for_job_timeout(id, Duration::from_secs(5))
+                .unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(140));
+        let while_waiting = other.metrics_for_test();
+        assert_eq!(while_waiting.full_job_loads, 0);
+        assert_eq!(while_waiting.item_rows_decoded, 0);
+        assert!(
+            while_waiting.wait_poll_reads >= 2 && while_waiting.wait_poll_reads < 20,
+            "bounded cross-instance fallback poll count: {}",
+            while_waiting.wait_poll_reads
+        );
+        gate.release();
+        let outcome = waiter.join().unwrap();
+        let job = match outcome {
+            TransferWaitOutcome::Finished(job) => job,
+            other => panic!("expected finished from cross-instance wait, got {other:?}"),
+        };
+        assert_eq!(job.state(), TransferJobState::Completed);
+        assert_eq!(job.succeeded_items, 1);
+        assert_eq!(job.record.id, id);
+        assert_eq!(other.metrics_for_test().full_job_loads, 1);
+    }
+
+    #[test]
+    fn summaries_aggregate_without_decoding_items_and_full_detail_is_on_demand() {
+        let (dir, service, auth) = fixture();
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let mut completed = Vec::new();
+        for job_index in 0..6 {
+            let mut sources = Vec::new();
+            for file_index in 0..4 {
+                let path = src.join(format!("j{job_index}-f{file_index}.bin"));
+                write(&path, b"BODY");
+                sources.push(path);
+            }
+            let id = create_source_job(
+                &service,
+                &auth,
+                sources,
+                &dest,
+                5,
+                1_987_200_000 + job_index,
+            );
+            service
+                .start_job(&auth, id, 1_987_200_100 + job_index)
+                .unwrap();
+            let done = wait(&service, &auth, id);
+            assert_eq!(done.state(), TransferJobState::Completed);
+            completed.push(id);
+        }
+        service.reset_metrics_for_test();
+        let summaries = service.list_job_summaries(&auth).unwrap();
+        assert_eq!(summaries.len(), 6);
+        let metrics = service.metrics_for_test();
+        assert_eq!(
+            metrics.item_rows_decoded, 0,
+            "summary uses SQL aggregate, no item decode"
+        );
+        assert_eq!(metrics.item_loads, 0);
+        assert_eq!(metrics.full_job_loads, 0);
+        assert_eq!(metrics.job_summary_loads, 6);
+        assert_eq!(summaries[0].succeeded_items, 4);
+        assert_eq!(summaries[0].bytes_done, 16);
+
+        // Cheap index refresh: no full job or item decode at all.
+        service.reset_metrics_for_test();
+        let index = service.list_job_summary_index(&auth).unwrap();
+        assert_eq!(index.len(), 6);
+        let index_metrics = service.metrics_for_test();
+        assert_eq!(index_metrics.item_rows_decoded, 0);
+        assert_eq!(index_metrics.full_job_loads, 0);
+        assert_eq!(index_metrics.job_records_decoded, 0);
+        assert_eq!(index_metrics.job_summary_loads, 0);
+        assert_eq!(index_metrics.job_list_calls, 1);
+
+        // Exact detail remains available on demand with all items.
+        let detail = service.get_job(&auth, completed[0]).unwrap().unwrap();
+        assert_eq!(detail.items.len(), 4);
+        assert_eq!(service.metrics_for_test().full_job_loads, 1);
+        assert_eq!(service.metrics_for_test().item_rows_decoded, 4);
+    }
+
+    #[test]
+    fn urgent_document_passes_large_queue_with_completed_history() {
+        let _guard = hook_test_lock();
+        let _reset = ResetHooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        // Existing completed history that must stay untouched and summarized.
+        let mut history = Vec::new();
+        for job_index in 0..5 {
+            let mut sources = Vec::new();
+            for file_index in 0..2 {
+                let path = src.join(format!("history-{job_index}-{file_index}.bin"));
+                write(&path, b"HIST");
+                sources.push(path);
+            }
+            let id = create_source_job(
+                &service,
+                &auth,
+                sources,
+                &dest,
+                5,
+                1_987_300_000 + job_index,
+            );
+            service
+                .start_job(&auth, id, 1_987_300_100 + job_index)
+                .unwrap();
+            assert_eq!(
+                wait(&service, &auth, id).state(),
+                TransferJobState::Completed
+            );
+            history.push(id);
+        }
+        let mut large_sources = Vec::new();
+        for index in 0..80 {
+            let path = src.join(format!("large-{index:02}.bin"));
+            write(&path, b"LARGE");
+            large_sources.push(path);
+        }
+        let large = create_source_job(&service, &auth, large_sources, &dest, 1, 1_987_301_000);
+        write(&src.join("urgent.txt"), b"URGENT-DOC");
+        let urgent = create_source_job(
+            &service,
+            &auth,
+            vec![src.join("urgent.txt")],
+            &dest,
+            9,
+            1_987_301_001,
+        );
+        let gate = Gate::new();
+        let gate_hook = gate.clone();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let order_hook = order.clone();
+        let scope = dest.clone();
+        let target_first = dest.join("large-00.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point != PublicationPoint::AfterFinalExistenceCheck || !path.starts_with(&scope) {
+                return;
+            }
+            if path == target_first {
+                gate_hook.enter();
+            }
+            order_hook
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(path.file_name().unwrap().to_string_lossy().to_string());
+        })));
+        service.start_job(&auth, large, 1_987_302_000).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        service.start_job(&auth, urgent, 1_987_302_001).unwrap();
+        assert_eq!(
+            service.get_job(&auth, urgent).unwrap().unwrap().state(),
+            TransferJobState::Queued
+        );
+        gate.release();
+        let urgent_done = wait(&service, &auth, urgent);
+        let large_done = wait(&service, &auth, large);
+        assert_eq!(
+            urgent_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            urgent_done.grouped_exceptions()
+        );
+        assert_eq!(
+            large_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            large_done.grouped_exceptions()
+        );
+        assert_eq!(large_done.succeeded_items, 80);
+        assert_eq!(urgent_done.succeeded_items, 1);
+        let observed = order.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(observed.len(), 81);
+        assert_eq!(observed[0], "large-00.bin");
+        assert_eq!(
+            observed[1], "urgent.txt",
+            "urgent document at next verified boundary: {observed:?}"
+        );
+        assert!(
+            observed[2..].iter().all(|name| name.starts_with("large-")),
+            "{observed:?}"
+        );
+        for id in history {
+            let summary = service.get_job_summary(&auth, id).unwrap().unwrap();
+            assert_eq!(summary.state(), TransferJobState::Completed);
+            assert_eq!(summary.succeeded_items, 2);
+            assert_eq!(summary.failed_items, 0);
+        }
+        assert_eq!(fs::read(dest.join("urgent.txt")).unwrap(), b"URGENT-DOC");
+        assert_eq!(fs::read(dest.join("large-79.bin")).unwrap(), b"LARGE");
+        assert_eq!(service.metrics_for_test().yields, 1);
+        assert_eq!(
+            service.metrics_for_test().worker_starts,
+            8,
+            "5 history + large initial/resumed + urgent"
+        );
+    }
+
+    #[test]
+    fn changed_publish_persist_boundary_reopens_then_resumes_without_recopy() {
+        let (dir, service, auth) = fixture();
+        let src = dir.path().join("new-version.txt");
+        let dest = dir.path().join("boundary-dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src, b"NEW-VERSION");
+        write(&dest.join("new-version.txt"), b"OLD-VERSION");
+        let mut request = TransferRequest::new(TransferKind::Copy, vec![src.clone()], dest.clone());
+        request.options.overwrite = OverwriteMode::Overwrite;
+        request.options.max_attempts = 1;
+        let job = service.create_job(&auth, request, 1_987_400_000).unwrap();
+        let id = job.id();
+        let target = dest.join("new-version.txt");
+        // Exact persisted boundary produced after the published marker is saved and the proven
+        // backup has been removed, but before the combined terminal-success update: target holds
+        // verified new bytes, backup is gone, item is still Running/published, source remains.
+        write(&target, b"NEW-VERSION");
+        let ghost_backup = dest.join(".ghost-backup");
+        assert!(!ghost_backup.exists());
+        let mut record = service.load_record(id).unwrap().unwrap();
+        let mut items = service.load_items(id).unwrap();
+        assert_eq!(items.len(), 1);
+        let item = &mut items[0];
+        item.state = TransferItemState::Running;
+        item.published = true;
+        item.recovery_phase = "published".into();
+        item.backup_path = Some(ghost_backup.clone());
+        item.stage_path = None;
+        item.stage_identity = None;
+        item.source_removed = false;
+        item.published_snapshot = Some(serde_json::to_string(&snapshot_path(&target)).unwrap());
+        item.updated_at = 1_987_400_001;
+        service.persist_item(item).unwrap();
+        record.state = TransferJobState::Running;
+        record.submitted = true;
+        record.executor = None;
+        record.reason = None;
+        service.save_record(&mut record).unwrap();
+
+        let reopened = reopen_service(&dir);
+        reopened.reconcile_startup(1_987_400_010).unwrap();
+        let after = reopened.get_job(&auth, id).unwrap().unwrap();
+        assert_eq!(after.record.state, TransferJobState::Paused);
+        assert_eq!(after.record.reason.as_deref(), Some("interrupted"));
+        assert!(!after.record.submitted);
+        assert_eq!(after.items[0].state, TransferItemState::Succeeded);
+        assert_eq!(fs::read(&target).unwrap(), b"NEW-VERSION");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-VERSION");
+        assert!(!ghost_backup.exists());
+        assert_no_temp_files(&dest);
+
+        reopened.resume_job(&auth, id, 1_987_400_011).unwrap();
+        let done = wait(&reopened, &auth, id);
+        assert_eq!(
+            done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            done.grouped_exceptions()
+        );
+        assert_eq!(done.succeeded_items, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"NEW-VERSION");
+        assert_eq!(fs::read(&src).unwrap(), b"NEW-VERSION");
+        assert_eq!(reopened.metrics_for_test().worker_starts, 1);
+        assert_no_temp_files(&dest);
     }
 }

@@ -330,6 +330,15 @@ fn coreux3_transfer_queue_and_control_keys_exist_in_en_cs_ar_both_trees() {
         "transfer.error.transfer_cancelled",
         "transfer.error.transfer_revision_conflict",
         "transfer.error.transfer_state_changed",
+        "transfer.control.details",
+        "transfer.details.title",
+        "transfer.item_state.queued",
+        "transfer.item_state.running",
+        "transfer.item_state.succeeded",
+        "transfer.item_state.skipped",
+        "transfer.item_state.failed",
+        "transfer.item_state.published",
+        "transfer.item_state.not_run",
     ];
     for tree in ["locales", "crates/rc-i18n/locales"] {
         let en = read(&format!("{tree}/en.toml"));

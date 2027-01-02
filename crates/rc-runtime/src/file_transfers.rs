@@ -532,6 +532,73 @@ pub struct FileTransferJob {
     pub queue_reason: Option<String>,
 }
 
+/// Lightweight job summary used by list/detail-on-demand UI refresh without decoding every item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTransferJobSummary {
+    pub record: FileTransferJobRecord,
+    pub bytes_done: u64,
+    pub succeeded_items: u64,
+    pub skipped_items: u64,
+    pub failed_items: u64,
+    pub not_run_items: u64,
+    pub queue_reason: Option<String>,
+    /// Size of the currently running file when it is at/above the large-file notice threshold
+    /// candidate (raw running file size; the UI compares with LARGE_FILE_BOUNDARY_NOTICE_BYTES).
+    pub running_file_bytes: u64,
+}
+
+impl FileTransferJobSummary {
+    pub fn id(&self) -> u64 {
+        self.record.id
+    }
+    pub fn state(&self) -> TransferJobState {
+        self.record.state
+    }
+    pub fn fraction(&self) -> f32 {
+        if self.record.total_bytes > 0 {
+            (self.bytes_done as f32 / self.record.total_bytes as f32).clamp(0.0, 1.0)
+        } else {
+            let done = self.succeeded_items + self.skipped_items + self.failed_items;
+            if self.record.total_items > 0 {
+                (done as f32 / self.record.total_items as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+    }
+    pub fn needs_detail(&self) -> bool {
+        self.failed_items > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileTransferJobSummaryIndexEntry {
+    pub id: u64,
+    pub revision: u64,
+    pub state: TransferJobState,
+}
+
+/// Build a summary from an already-loaded full job (planning/activation/reporting paths).
+pub fn summary_from_job(job: &FileTransferJob) -> FileTransferJobSummary {
+    let running_file_bytes = job
+        .items
+        .iter()
+        .filter(|item| item.state == TransferItemState::Running && item.kind == "file")
+        .map(|item| item.size_bytes)
+        .max()
+        .unwrap_or(0);
+    FileTransferJobSummary {
+        record: job.record.clone(),
+        bytes_done: job.bytes_done,
+        succeeded_items: job.succeeded_items,
+        skipped_items: job.skipped_items,
+        failed_items: job.failed_items,
+        not_run_items: job.not_run_items,
+        queue_reason: job.queue_reason.clone(),
+        running_file_bytes,
+    }
+}
+
 impl FileTransferJob {
     pub fn id(&self) -> u64 {
         self.record.id
@@ -664,6 +731,7 @@ struct LiveProgress {
     bytes_done: u64,
     files_done: u64,
     current_file: String,
+    current_file_size: u64,
 }
 
 struct LiveJob {
@@ -741,6 +809,7 @@ pub struct TransferOperationMetrics {
     pub yields: u64,
     pub boundary_checks: u64,
     pub job_list_calls: u64,
+    pub job_summary_loads: u64,
     pub wait_poll_reads: u64,
 }
 
@@ -754,6 +823,7 @@ struct TransferMetricCounters {
     yields: AtomicU64,
     boundary_checks: AtomicU64,
     job_list_calls: AtomicU64,
+    job_summary_loads: AtomicU64,
     wait_poll_reads: AtomicU64,
 }
 
@@ -766,6 +836,8 @@ struct Inner {
     progress: Mutex<BTreeMap<u64, LiveProgress>>,
     dispatch: Mutex<DispatchState>,
     dispatch_cv: Condvar,
+    completion_epoch: Mutex<u64>,
+    completion_cv: Condvar,
     timer_started: AtomicBool,
     shutdown: AtomicBool,
     crashed: AtomicBool,
@@ -1334,6 +1406,8 @@ impl FileTransferService {
                 progress: Mutex::new(BTreeMap::new()),
                 dispatch: Mutex::new(DispatchState::new()),
                 dispatch_cv: Condvar::new(),
+                completion_epoch: Mutex::new(0),
+                completion_cv: Condvar::new(),
                 timer_started: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 crashed: AtomicBool::new(false),
@@ -1557,6 +1631,7 @@ impl FileTransferService {
         })?;
         if updated == 1 {
             *record = next;
+            self.notify_completion();
             Ok(())
         } else {
             Err(TransferError::new(
@@ -2135,21 +2210,66 @@ impl FileTransferService {
         Ok(yielded)
     }
 
+    fn load_record_control_snapshot(
+        &self,
+        id: u64,
+    ) -> Result<Option<(TransferJobState, u64)>, TransferError> {
+        let row: Option<(String, i64)> = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT state, record_revision FROM file_transfer_jobs WHERE id = ?1 AND profile_id = ?2",
+                rusqlite::params![id as i64, self.inner.profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)
+        })?;
+        let Some((state, revision)) = row else {
+            return Ok(None);
+        };
+        let state = match state.as_str() {
+            "queued" => TransferJobState::Queued,
+            "running" => TransferJobState::Running,
+            "paused" => TransferJobState::Paused,
+            "stopping" => TransferJobState::Stopping,
+            "stopped" => TransferJobState::Stopped,
+            "partial" => TransferJobState::Partial,
+            "completed" => TransferJobState::Completed,
+            "failed" => TransferJobState::Failed,
+            _ => {
+                return Err(TransferError::new(
+                    "transfer_storage_corrupt",
+                    "Stored transfer job state is invalid.",
+                ));
+            }
+        };
+        Ok(Some((state, revision.max(0) as u64)))
+    }
+
     /// Persist requested-vs-effective settings at a verified file boundary (no interruption of
-    /// publication, rollback or cleanup).
-    fn apply_boundary_settings(&self, id: u64, now: i64) {
-        let _ = self.edit_record_with_retry(id, |record| {
-            if record.state != TransferJobState::Running || !record.submitted {
+    /// publication, rollback or cleanup). The common path performs one cheap primary-key control
+    /// query and decodes no JSON when no record edit changed the revision since the worker loaded
+    /// its record; a real priority edit still loads/applies the full record once.
+    fn apply_boundary_settings(&self, record: &mut FileTransferJobRecord, now: i64) {
+        let Ok(Some((state, revision))) = self.load_record_control_snapshot(record.id) else {
+            return;
+        };
+        if state != TransferJobState::Running || revision == record.revision {
+            return;
+        }
+        if let Ok(updated) = self.edit_record_with_retry(record.id, |current| {
+            if current.state != TransferJobState::Running || !current.submitted {
                 return Ok(false);
             }
-            let requested_priority = record.options.priority.min(MAX_PRIORITY);
-            if record.effective.priority == Some(requested_priority) {
+            let requested_priority = current.options.priority.min(MAX_PRIORITY);
+            if current.effective.priority == Some(requested_priority) {
                 return Ok(false);
             }
-            record.effective.priority = Some(requested_priority);
-            record.updated_at = now;
+            current.effective.priority = Some(requested_priority);
+            current.updated_at = now;
             Ok(true)
-        });
+        }) {
+            *record = updated;
+        }
     }
 
     #[doc(hidden)]
@@ -2292,7 +2412,32 @@ impl FileTransferService {
     }
 
     fn queue_reason_for(&self, job: &FileTransferJob) -> Option<String> {
-        let record = &job.record;
+        self.queue_reason_for_record(&job.record)
+    }
+
+    fn running_file_bytes(&self, job_id: u64) -> u64 {
+        if let Ok(progress) = self.inner.progress.lock()
+            && let Some(live) = progress.get(&job_id)
+            && live.current_file_size > 0
+        {
+            return live.current_file_size;
+        }
+        self.inner
+            .store
+            .database()
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(MAX(size_bytes), 0) FROM file_transfer_items WHERE job_id = ?1 AND state = 'running' AND item_kind = 'file'",
+                    rusqlite::params![job_id as i64],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_sql_error)
+            })
+            .map(|value| value.max(0) as u64)
+            .unwrap_or(0)
+    }
+
+    fn queue_reason_for_record(&self, record: &FileTransferJobRecord) -> Option<String> {
         if record.state == TransferJobState::Queued && !record.submitted {
             return Some("planned".into());
         }
@@ -2348,18 +2493,156 @@ impl FileTransferService {
         }
         let mut largest_running_file = 0u64;
         for running_id in blocking {
-            if let Ok(items) = self.load_items(running_id) {
-                for item in items {
-                    if item.state == TransferItemState::Running {
-                        largest_running_file = largest_running_file.max(item.size_bytes);
-                    }
-                }
-            }
+            largest_running_file = largest_running_file.max(self.running_file_bytes(running_id));
         }
         if largest_running_file >= LARGE_FILE_BOUNDARY_NOTICE_BYTES {
             return Some(format!("waiting_large_file:{largest_running_file}"));
         }
         Some(format!("waiting_bottleneck:{}", resources.join(",")))
+    }
+
+    fn load_item_summary_counts(
+        &self,
+        job_id: u64,
+    ) -> Result<(u64, u64, u64, u64, u64, u64), TransferError> {
+        let row: (i64, i64, i64, i64, i64, i64) = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT \
+                   COALESCE(SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'skipped' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'not_run' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state IN ('succeeded','published') AND item_kind = 'file' THEN size_bytes ELSE 0 END), 0), \
+                   COALESCE(MAX(CASE WHEN state = 'running' AND item_kind = 'file' THEN size_bytes ELSE 0 END), 0) \
+                 FROM file_transfer_items WHERE job_id = ?1",
+                rusqlite::params![job_id as i64],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .map_err(map_sql_error)
+        })?;
+        Ok((
+            row.0.max(0) as u64,
+            row.1.max(0) as u64,
+            row.2.max(0) as u64,
+            row.3.max(0) as u64,
+            row.4.max(0) as u64,
+            row.5.max(0) as u64,
+        ))
+    }
+
+    fn assemble_summary(
+        &self,
+        record: FileTransferJobRecord,
+    ) -> Result<FileTransferJobSummary, TransferError> {
+        self.inner
+            .metrics
+            .job_summary_loads
+            .fetch_add(1, Ordering::Relaxed);
+        let (succeeded, skipped, failed, not_run, mut bytes_done, mut running_file_bytes) =
+            self.load_item_summary_counts(record.id)?;
+        if let Ok(progress) = self.inner.progress.lock()
+            && let Some(live) = progress.get(&record.id)
+        {
+            bytes_done = bytes_done.max(live.bytes_done);
+            running_file_bytes = running_file_bytes.max(live.current_file_size);
+        }
+        let queue_reason = self.queue_reason_for_record(&record);
+        Ok(FileTransferJobSummary {
+            record,
+            bytes_done,
+            succeeded_items: succeeded,
+            skipped_items: skipped,
+            failed_items: failed,
+            not_run_items: not_run,
+            queue_reason,
+            running_file_bytes,
+        })
+    }
+
+    /// Cheap ordered identity/revision/state index for UI refresh; no item rows are decoded.
+    pub fn list_job_summary_index(
+        &self,
+        auth: &RoutingAuthorization,
+    ) -> Result<Vec<FileTransferJobSummaryIndexEntry>, TransferError> {
+        Self::require_owner(auth)?;
+        self.inner
+            .metrics
+            .job_list_calls
+            .fetch_add(1, Ordering::Relaxed);
+        let rows: Vec<(i64, i64, String)> = self.inner.store.database().read(|conn| {
+            let mut statement = conn
+                .prepare("SELECT id, record_revision, state FROM file_transfer_jobs WHERE profile_id = ?1 ORDER BY priority DESC, created_at ASC, id ASC")
+                .map_err(map_sql_error)?;
+            let rows = statement
+                .query_map([&self.inner.profile_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .map_err(map_sql_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_error)
+        })?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for (id, revision, state_code) in rows {
+            let state = match state_code.as_str() {
+                "queued" => TransferJobState::Queued,
+                "running" => TransferJobState::Running,
+                "paused" => TransferJobState::Paused,
+                "stopping" => TransferJobState::Stopping,
+                "stopped" => TransferJobState::Stopped,
+                "partial" => TransferJobState::Partial,
+                "completed" => TransferJobState::Completed,
+                "failed" => TransferJobState::Failed,
+                _ => {
+                    return Err(TransferError::new(
+                        "transfer_storage_corrupt",
+                        "Stored transfer job state is invalid.",
+                    ));
+                }
+            };
+            entries.push(FileTransferJobSummaryIndexEntry {
+                id: id.max(0) as u64,
+                revision: revision.max(0) as u64,
+                state,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Load one exact summary (record + SQL-aggregated counts + live overlay) without decoding
+    /// every item row into Rust.
+    pub fn get_job_summary(
+        &self,
+        auth: &RoutingAuthorization,
+        id: u64,
+    ) -> Result<Option<FileTransferJobSummary>, TransferError> {
+        Self::require_owner(auth)?;
+        match self.load_record(id)? {
+            None => Ok(None),
+            Some(record) => Ok(Some(self.assemble_summary(record)?)),
+        }
+    }
+
+    /// Full summary list using the lightweight index and per-job aggregate summaries.
+    pub fn list_job_summaries(
+        &self,
+        auth: &RoutingAuthorization,
+    ) -> Result<Vec<FileTransferJobSummary>, TransferError> {
+        let index = self.list_job_summary_index(auth)?;
+        let mut summaries = Vec::with_capacity(index.len());
+        for entry in index {
+            if let Some(record) = self.load_record(entry.id)? {
+                summaries.push(self.assemble_summary(record)?);
+            }
+        }
+        Ok(summaries)
     }
 
     fn load_job_internal(&self, id: u64) -> Result<Option<FileTransferJob>, TransferError> {
@@ -2933,6 +3216,7 @@ impl FileTransferService {
             // Emit exit before dispatching the next job so concurrency observers see the slot
             // released before a successor's worker_start event.
             emit_transfer_event_for_test("worker_exit", id);
+            service.notify_completion();
             if enqueue {
                 service.enqueue_ready(id);
                 service.dispatch_try_start();
@@ -3416,6 +3700,48 @@ impl FileTransferService {
     /// finished, so a long-running/queued job never blocks past the deadline. A timeout returns
     /// the current snapshot (callers can inspect the job by id); it never proves failure or
     /// cancellation.
+    fn notify_completion(&self) {
+        let mut epoch = self
+            .inner
+            .completion_epoch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *epoch = epoch.wrapping_add(1);
+        self.inner.completion_cv.notify_all();
+    }
+
+    fn load_wait_state(&self, id: u64) -> Result<Option<(TransferJobState, bool)>, TransferError> {
+        let row: Option<(String, i64)> = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT state, COALESCE(json_extract(record_json, '$.submitted'), 0) FROM file_transfer_jobs WHERE id = ?1 AND profile_id = ?2",
+                rusqlite::params![id as i64, self.inner.profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)
+        })?;
+        let Some((state, submitted)) = row else {
+            return Ok(None);
+        };
+        let state = match state.as_str() {
+            "queued" => TransferJobState::Queued,
+            "running" => TransferJobState::Running,
+            "paused" => TransferJobState::Paused,
+            "stopping" => TransferJobState::Stopping,
+            "stopped" => TransferJobState::Stopped,
+            "partial" => TransferJobState::Partial,
+            "completed" => TransferJobState::Completed,
+            "failed" => TransferJobState::Failed,
+            _ => {
+                return Err(TransferError::new(
+                    "transfer_storage_corrupt",
+                    "Stored transfer job state is invalid.",
+                ));
+            }
+        };
+        Ok(Some((state, submitted != 0)))
+    }
+
     pub fn wait_for_job(&self, id: u64) -> Result<FileTransferJob, TransferError> {
         match self.wait_for_job_timeout(id, std::time::Duration::from_secs(120))? {
             TransferWaitOutcome::Finished(job) => Ok(job),
@@ -3431,6 +3757,11 @@ impl FileTransferService {
     ) -> Result<TransferWaitOutcome, TransferError> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
+            let observed_epoch = *self
+                .inner
+                .completion_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             let live = {
                 let map = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
                 map.get(&id).cloned()
@@ -3449,38 +3780,62 @@ impl FileTransferService {
                 .metrics
                 .wait_poll_reads
                 .fetch_add(1, Ordering::Relaxed);
-            let job = self.load_job_internal(id)?.ok_or_else(|| {
-                TransferError::new("transfer_job_not_found", "Transfer job was not found.")
-            })?;
+            let Some((state, submitted)) = self.load_wait_state(id)? else {
+                return Err(TransferError::new(
+                    "transfer_job_not_found",
+                    "Transfer job was not found.",
+                ));
+            };
             let has_live = self
                 .inner
                 .live
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains_key(&id);
-            let crashed = self.inner.crashed.load(std::sync::atomic::Ordering::SeqCst);
+            let crashed = self.inner.crashed.load(Ordering::SeqCst);
             let finished = if crashed {
                 !has_live
             } else if !has_live {
-                job.record.state.is_terminal()
-                    || job.record.state == TransferJobState::Paused
-                    || (job.record.state == TransferJobState::Queued && !job.record.submitted)
+                state.is_terminal()
+                    || state == TransferJobState::Paused
+                    || (state == TransferJobState::Queued && !submitted)
             } else {
                 false
             };
             if finished {
+                let job = self.load_job_internal(id)?.ok_or_else(|| {
+                    TransferError::new("transfer_job_not_found", "Transfer job was not found.")
+                })?;
                 return Ok(TransferWaitOutcome::Finished(job));
             }
-            if std::time::Instant::now() >= deadline {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let job = self.load_job_internal(id)?.ok_or_else(|| {
+                    TransferError::new("transfer_job_not_found", "Transfer job was not found.")
+                })?;
                 let still_active = has_live
                     || matches!(
-                        job.record.state,
+                        state,
                         TransferJobState::Running | TransferJobState::Stopping
                     )
-                    || (job.record.state == TransferJobState::Queued && job.record.submitted);
+                    || (state == TransferJobState::Queued && submitted);
                 return Ok(TransferWaitOutcome::TimedOut { job, still_active });
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            // In-process completions notify the condvar immediately; another service instance
+            // has no in-process notification, so bound the wait to a short cross-instance poll.
+            let wait_for = (deadline - now).min(std::time::Duration::from_millis(50));
+            let guard = self
+                .inner
+                .completion_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if *guard == observed_epoch {
+                let _ = self
+                    .inner
+                    .completion_cv
+                    .wait_timeout(guard, wait_for)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
         }
     }
 
@@ -3558,6 +3913,10 @@ impl FileTransferService {
             .store(0, Ordering::Relaxed);
         self.inner
             .metrics
+            .job_summary_loads
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
             .wait_poll_reads
             .store(0, Ordering::Relaxed);
     }
@@ -3576,6 +3935,7 @@ impl FileTransferService {
             yields: m.yields.load(Ordering::Relaxed),
             boundary_checks: m.boundary_checks.load(Ordering::Relaxed),
             job_list_calls: m.job_list_calls.load(Ordering::Relaxed),
+            job_summary_loads: m.job_summary_loads.load(Ordering::Relaxed),
             wait_poll_reads: m.wait_poll_reads.load(Ordering::Relaxed),
         }
     }
@@ -4278,7 +4638,7 @@ fn run_worker(
                 return Ok(());
             }
             if items[index].state == TransferItemState::Queued {
-                service.apply_boundary_settings(job_id, now_secs());
+                service.apply_boundary_settings(&mut record, now_secs());
                 if service.should_yield_for_higher_priority(job_id)
                     && service.yield_running_job(job_id, now_secs())?
                 {
@@ -4364,6 +4724,11 @@ fn run_worker(
                 now,
             );
             match outcome {
+                ItemExecution::SucceededPersisted => {
+                    if item.kind == "file" {
+                        completed_bytes = completed_bytes.saturating_add(item.size_bytes);
+                    }
+                }
                 ItemExecution::Succeeded => {
                     item.state = TransferItemState::Succeeded;
                     item.error_code = None;
@@ -4692,6 +5057,9 @@ struct ItemFailure {
 
 enum ItemExecution {
     Succeeded,
+    /// The item reached its durable terminal success state inside the execution helper; the
+    /// outer loop must update its in-memory bookkeeping without issuing a duplicate write.
+    SucceededPersisted,
     Skipped,
     Paused,
     Cancelled,
@@ -4711,7 +5079,7 @@ fn record_live_progress(
     entry.bytes_done = entry.bytes_done.max(completed_bytes);
     entry.files_done = entry.files_done.max(completed_bytes);
     entry.current_file = current.to_string_lossy().to_string();
-    let _ = item;
+    entry.current_file_size = item.size_bytes;
 }
 
 fn update_inner_progress(inner: &Arc<Inner>, job_id: u64, fraction: f32, current: String) {
@@ -5500,7 +5868,7 @@ fn execute_file(
                 service
                     .persist_item(item)
                     .map_err(|error| CoreError::Invalid(error.to_string()))?;
-                return Ok(ItemExecution::Succeeded);
+                return Ok(ItemExecution::SucceededPersisted);
             }
             SameVolumeMove::CrossDevice => {
                 item.published = false;
@@ -5547,9 +5915,15 @@ fn execute_file(
     item.state = TransferItemState::Running;
     item.published = false;
     item.updated_at = now;
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    if top_level_single {
+        // The common copy/append path was already persisted in Running/staging by the outer
+        // loop immediately before execute_item; only a same-volume-move CrossDevice fallback
+        // changed the persisted phase to `none` and needs this second durable intent write.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    }
+    let current_item_size = item.size_bytes;
     let mut progress_cb = |progress: &Progress| {
         let mut map = inner.progress.lock().unwrap_or_else(|p| p.into_inner());
         let entry = map.entry(record.id).or_default();
@@ -5557,6 +5931,7 @@ fn execute_file(
             .bytes_done
             .max(completed_bytes.saturating_add(progress.bytes_done));
         entry.current_file = progress.current.to_string_lossy().to_string();
+        entry.current_file_size = current_item_size;
     };
     let mut progress_opt: Option<&mut dyn FnMut(&Progress)> = Some(&mut progress_cb);
     let mut warnings = Vec::new();
@@ -5646,18 +6021,33 @@ fn execute_file(
         item.warnings.push(warning);
     }
     item.updated_at = now;
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    let published_had_backup = item.backup_path.is_some();
+    if published_had_backup {
+        // When a previous destination was moved to backup, persist the published marker before
+        // removing that proven backup so a crash in between still recovers from `published`.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    }
     cleanup_proven_backup(item);
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
 
     if record.kind == TransferKind::Copy || item.source_path != item.source_root {
         item.published = record.kind == TransferKind::Copy;
         item.source_removed = false;
-        return Ok(ItemExecution::Succeeded);
+        item.state = TransferItemState::Succeeded;
+        item.error_code = None;
+        item.error_message = None;
+        item.next_attempt_at = 0;
+        item.updated_at = now;
+        // For copy-like publication without a backup this single write records both the
+        // published marker/metadata and terminal success (crash before it still recovers from
+        // the durable `publishing` phase). With a backup the published marker above is already
+        // durable, so a crash between them recovers the published result and cleans any leftover
+        // backup idempotently.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+        return Ok(ItemExecution::SucceededPersisted);
     }
     // Top-level cross-device move: publication is durably confirmed before source cleanup.
     item.state = TransferItemState::Published;
@@ -5666,10 +6056,21 @@ fn execute_file(
         .map_err(|error| CoreError::Invalid(error.to_string()))?;
     let execution = remove_source_after_publish(service, record, item, cancel, options, now)?;
     cleanup_proven_backup(item);
+    if matches!(execution, ItemExecution::Succeeded) {
+        item.state = TransferItemState::Succeeded;
+        item.error_code = None;
+        item.error_message = None;
+        item.next_attempt_at = 0;
+        item.updated_at = now;
+    }
     service
         .persist_item(item)
         .map_err(|error| CoreError::Invalid(error.to_string()))?;
-    Ok(execution)
+    if matches!(execution, ItemExecution::Succeeded) {
+        Ok(ItemExecution::SucceededPersisted)
+    } else {
+        Ok(execution)
+    }
 }
 
 fn copied_bytes(stage: &Path, target: &Path) -> u64 {

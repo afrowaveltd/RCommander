@@ -3266,3 +3266,186 @@ fn planning_cancellation_stops_slow_plan_and_discards_late_result() {
             || !model.has_active_file_transfers()
     );
 }
+
+#[test]
+fn transfer_manager_refreshes_summaries_without_full_job_decoding_and_loads_details_on_demand() {
+    use rc_runtime::file_transfers::{TransferJobState, TransferKind, TransferRequest};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+    let (left, right, mut model) = fixture();
+    let service = model.transfer_service().expect("isolated transfer service");
+    let owner = model.transfer_owner();
+    let src = left.path().join("transfer-src");
+    fs::create_dir_all(&src).unwrap();
+    write(&src.join("u0.bin"), b"AA");
+    write(&src.join("u1.bin"), b"BB");
+    let dest = right.path().join("transfer-dest");
+    fs::create_dir_all(&dest).unwrap();
+    let mut completed = Vec::new();
+    for index in 0..12i64 {
+        let job_dest = dest.join(format!("job-{index}"));
+        fs::create_dir_all(&job_dest).unwrap();
+        let mut request = TransferRequest::new(
+            TransferKind::Copy,
+            vec![src.join("u0.bin"), src.join("u1.bin")],
+            job_dest,
+        );
+        request.options.max_attempts = 1;
+        request.options.retry_backoff_ms = 0;
+        let job = service
+            .create_job(&owner, request, 1_988_000_000 + index)
+            .unwrap();
+        let id = job.id();
+        service
+            .start_job(&owner, id, 1_988_000_100 + index)
+            .unwrap();
+        let done = service.wait_for_job(id).unwrap();
+        assert_eq!(done.state(), TransferJobState::Completed);
+        completed.push(id);
+    }
+    model.dismissed_transfer_jobs.clear();
+    model.transfer_detail_expanded.clear();
+    model.file_transfer_jobs.clear();
+    service.reset_metrics_for_test();
+    model.refresh_file_transfer_jobs(true);
+    assert_eq!(model.file_transfer_summaries.len(), 12);
+    let metrics = service.metrics_for_test();
+    assert_eq!(
+        metrics.full_job_loads, 0,
+        "manager refresh must not load full job trees"
+    );
+    assert_eq!(
+        metrics.item_rows_decoded, 0,
+        "summary aggregate decodes no item rows"
+    );
+    assert!(
+        model.file_transfer_job(completed[0]).is_none(),
+        "detail loaded only on demand"
+    );
+    // Unchanged completed history is reused: subsequent polls only read the cheap index.
+    service.reset_metrics_for_test();
+    model.refresh_file_transfer_jobs(true);
+    let idle_metrics = service.metrics_for_test();
+    assert_eq!(idle_metrics.full_job_loads, 0);
+    assert_eq!(idle_metrics.item_rows_decoded, 0);
+    assert_eq!(idle_metrics.job_summary_loads, 0);
+    assert_eq!(idle_metrics.job_records_decoded, 0);
+    // Expand one row: exactly one full detail load, then cached across refreshes.
+    service.reset_metrics_for_test();
+    assert!(model.transfer_toggle_details(completed[0]));
+    assert!(model.transfer_detail_expanded(completed[0]));
+    assert!(model.file_transfer_job(completed[0]).is_some());
+    assert_eq!(service.metrics_for_test().full_job_loads, 1);
+    assert_eq!(service.metrics_for_test().item_rows_decoded, 2);
+    service.reset_metrics_for_test();
+    model.refresh_file_transfer_jobs(true);
+    assert_eq!(service.metrics_for_test().full_job_loads, 0);
+    assert_eq!(service.metrics_for_test().item_rows_decoded, 0);
+    assert!(model.file_transfer_job(completed[0]).is_some());
+    assert!(model.transfer_toggle_details(completed[0]));
+    assert!(model.file_transfer_job(completed[0]).is_none());
+    // Dismissal removes summary/detail and does not resurrect on refresh.
+    model.transfer_dismiss(completed[0]);
+    assert!(
+        !model
+            .file_transfer_summaries
+            .iter()
+            .any(|s| s.record.id == completed[0])
+    );
+    model.refresh_file_transfer_jobs(true);
+    assert!(
+        !model
+            .file_transfer_summaries
+            .iter()
+            .any(|s| s.record.id == completed[0])
+    );
+
+    // Active job summary refresh decodes aggregate counts, never all item rows.
+    struct Gate {
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+    let gate = Arc::new(Gate {
+        state: Mutex::new((false, false)),
+        cv: Condvar::new(),
+    });
+    struct ResetHook;
+    impl Drop for ResetHook {
+        fn drop(&mut self) {
+            rc_core::ops::set_publication_hook_for_test(None);
+        }
+    }
+    let _reset = ResetHook;
+    write(&src.join("active.bin"), b"ACTIVE");
+    let active_dest = right.path().join("active-dest");
+    fs::create_dir_all(&active_dest).unwrap();
+    let target = active_dest.join("active.bin");
+    let gate_hook = gate.clone();
+    rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+        if point == rc_core::ops::PublicationPoint::AfterFinalExistenceCheck && path == target {
+            let mut state = gate_hook.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 = true;
+            gate_hook.cv.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !state.1 {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (guard, _) = gate_hook
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(50)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+        }
+    })));
+    let mut request = TransferRequest::new(
+        TransferKind::Copy,
+        vec![src.join("active.bin")],
+        active_dest.clone(),
+    );
+    request.options.max_attempts = 1;
+    let active = service
+        .create_job(&owner, request, 1_988_001_000)
+        .unwrap()
+        .id();
+    service.start_job(&owner, active, 1_988_001_001).unwrap();
+    {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+        while !state.0 {
+            let now = Instant::now();
+            assert!(now < deadline, "active job reached gate");
+            let (guard, _) = gate
+                .cv
+                .wait_timeout(state, Duration::from_millis(50))
+                .unwrap_or_else(|p| p.into_inner());
+            state = guard;
+        }
+    }
+    service.reset_metrics_for_test();
+    for _ in 0..5 {
+        model.refresh_file_transfer_jobs(true);
+    }
+    let active_metrics = service.metrics_for_test();
+    assert_eq!(active_metrics.full_job_loads, 0);
+    assert_eq!(active_metrics.item_rows_decoded, 0);
+    assert_eq!(active_metrics.job_summary_loads, 5);
+    assert_eq!(active_metrics.job_list_calls, 5);
+    {
+        let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = true;
+        gate.cv.notify_all();
+    }
+    let finished = service.wait_for_job(active).unwrap();
+    assert_eq!(finished.state(), TransferJobState::Completed);
+    model.refresh_file_transfer_jobs(true);
+    let summary = model
+        .file_transfer_summaries
+        .iter()
+        .find(|summary| summary.record.id == active)
+        .expect("completed active job summary");
+    assert_eq!(summary.succeeded_items, 1);
+    assert_eq!(summary.state(), TransferJobState::Completed);
+}

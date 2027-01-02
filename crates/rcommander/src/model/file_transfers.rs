@@ -6,8 +6,9 @@ use crate::ops_runner::OpResult;
 use rc_core::ops::{CancelToken, OverwriteMode};
 use rc_runtime::capability_routing::RoutingAuthorization;
 use rc_runtime::file_transfers::{
-    FileTransferJob, FileTransferService, TransferBulkAction, TransferError, TransferJobOptions,
-    TransferJobState, TransferKind, TransferRequest,
+    FileTransferJob, FileTransferJobSummary, FileTransferService, TransferBulkAction,
+    TransferError, TransferJobOptions, TransferJobState, TransferKind, TransferRequest,
+    summary_from_job,
 };
 
 /// A transfer dialog request whose planning and persistence run on a worker thread so the GUI
@@ -83,9 +84,9 @@ impl Model {
         self.file_transfer_service = Some(service);
         self.refresh_file_transfer_jobs(true);
         // Existing terminal history from previous runs is not re-announced on boot.
-        for job in &self.file_transfer_jobs {
-            if job.record.state.is_terminal() {
-                self.reported_transfer_jobs.insert(job.record.id);
+        for summary in &self.file_transfer_summaries {
+            if summary.record.state.is_terminal() {
+                self.reported_transfer_jobs.insert(summary.record.id);
             }
         }
     }
@@ -103,10 +104,49 @@ impl Model {
         self.file_transfers_refresh_fail_for_test = fail;
     }
 
+    /// Full detail for one job, loaded on demand for exception panels or user expansion.
     pub fn file_transfer_job(&self, id: u64) -> Option<&FileTransferJob> {
         self.file_transfer_jobs
             .iter()
             .find(|job| job.record.id == id)
+    }
+
+    pub fn transfer_detail_expanded(&self, id: u64) -> bool {
+        self.transfer_detail_expanded.contains(&id)
+    }
+
+    /// Toggle on-demand full detail rows for one job (bounded to existing summaries).
+    pub fn transfer_toggle_details(&mut self, id: u64) -> bool {
+        if !self
+            .file_transfer_summaries
+            .iter()
+            .any(|summary| summary.record.id == id)
+        {
+            return false;
+        }
+        if self.transfer_detail_expanded.remove(&id) {
+            let needs_detail = self
+                .file_transfer_summaries
+                .iter()
+                .any(|summary| summary.record.id == id && summary.needs_detail());
+            if !needs_detail {
+                self.file_transfer_jobs.retain(|job| job.record.id != id);
+            }
+            return true;
+        }
+        self.transfer_detail_expanded.insert(id);
+        if !self
+            .file_transfer_jobs
+            .iter()
+            .any(|job| job.record.id == id)
+            && let Some(service) = self.file_transfer_service.clone()
+        {
+            let owner = self.transfer_owner();
+            if let Ok(Some(job)) = service.get_job(&owner, id) {
+                self.file_transfer_jobs.push(job);
+            }
+        }
+        true
     }
 
     pub(crate) fn refresh_file_transfer_jobs(&mut self, force: bool) {
@@ -125,13 +165,96 @@ impl Model {
             return;
         };
         let owner = self.transfer_owner();
-        if let Ok(mut jobs) = service.list_jobs(&owner) {
-            if let Some(max_id) = jobs.iter().map(|job| job.record.id).max() {
-                self.next_job_id = self.next_job_id.max(max_id + 1);
+        let Ok(index) = service.list_job_summary_index(&owner) else {
+            return;
+        };
+        let mut previous: std::collections::BTreeMap<u64, FileTransferJobSummary> = self
+            .file_transfer_summaries
+            .drain(..)
+            .map(|summary| (summary.record.id, summary))
+            .collect();
+        let mut summaries = Vec::with_capacity(index.len());
+        for entry in index {
+            if self.dismissed_transfer_jobs.contains(&entry.id) {
+                previous.remove(&entry.id);
+                continue;
             }
-            jobs.retain(|job| !self.dismissed_transfer_jobs.contains(&job.record.id));
-            self.file_transfer_jobs = jobs;
+            let active = matches!(
+                entry.state,
+                TransferJobState::Queued | TransferJobState::Running | TransferJobState::Stopping
+            );
+            let reused = previous.remove(&entry.id).filter(|old| {
+                !active && old.record.revision == entry.revision && old.record.state == entry.state
+            });
+            let summary = if let Some(old) = reused {
+                Some(old)
+            } else {
+                service.get_job_summary(&owner, entry.id).ok().flatten()
+            };
+            if let Some(summary) = summary {
+                summaries.push(summary);
+            }
         }
+        self.file_transfer_summaries = summaries;
+        if let Some(max_id) = self
+            .file_transfer_summaries
+            .iter()
+            .map(|summary| summary.record.id)
+            .max()
+        {
+            self.next_job_id = self.next_job_id.max(max_id + 1);
+        }
+        let ids: std::collections::BTreeSet<u64> = self
+            .file_transfer_summaries
+            .iter()
+            .map(|summary| summary.record.id)
+            .collect();
+        self.transfer_detail_expanded.retain(|id| ids.contains(id));
+        self.file_transfer_jobs
+            .retain(|job| ids.contains(&job.record.id));
+        // Load full detail only for exception panels (failed items) or explicitly expanded jobs.
+        let wanted: Vec<FileTransferJobSummary> = self
+            .file_transfer_summaries
+            .iter()
+            .filter(|summary| {
+                summary.needs_detail() || self.transfer_detail_expanded.contains(&summary.record.id)
+            })
+            .cloned()
+            .collect();
+        for summary in wanted {
+            let id = summary.record.id;
+            let stale = self
+                .file_transfer_jobs
+                .iter()
+                .find(|job| job.record.id == id)
+                .is_none_or(|detail| {
+                    detail.record.revision != summary.record.revision
+                        || detail.failed_items != summary.failed_items
+                        || detail.succeeded_items != summary.succeeded_items
+                        || detail.skipped_items != summary.skipped_items
+                        || detail.not_run_items != summary.not_run_items
+                        || detail.bytes_done != summary.bytes_done
+                });
+            if stale && let Ok(Some(detail)) = service.get_job(&owner, id) {
+                if let Some(slot) = self
+                    .file_transfer_jobs
+                    .iter_mut()
+                    .find(|job| job.record.id == id)
+                {
+                    *slot = detail;
+                } else {
+                    self.file_transfer_jobs.push(detail);
+                }
+            }
+        }
+        self.file_transfer_jobs.retain(|job| {
+            let id = job.record.id;
+            self.transfer_detail_expanded.contains(&id)
+                || self
+                    .file_transfer_summaries
+                    .iter()
+                    .any(|summary| summary.record.id == id && summary.needs_detail())
+        });
     }
 
     fn transfer_options_from_state(
@@ -217,21 +340,79 @@ impl Model {
         }
     }
 
+    fn report_transfer_summary_terminal(&mut self, summary: &FileTransferJobSummary) {
+        match summary.record.state {
+            TransferJobState::Completed => {
+                let text = format!(
+                    "{} ({})",
+                    self.t("status.done"),
+                    rc_core::format::format_size_bytes(
+                        summary.bytes_done.max(summary.record.total_bytes)
+                    )
+                );
+                self.report(text);
+            }
+            TransferJobState::Stopped => {
+                self.report(self.t("status.cancelled"));
+            }
+            TransferJobState::Partial | TransferJobState::Failed => {
+                let message = if summary.failed_items > 0 {
+                    format!(
+                        "{}: {} item(s) failed",
+                        summary
+                            .record
+                            .reason
+                            .clone()
+                            .unwrap_or_else(|| "transfer failed".to_string()),
+                        summary.failed_items
+                    )
+                } else {
+                    summary
+                        .record
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "transfer failed".to_string())
+                };
+                self.report_error(message);
+            }
+            _ => {}
+        }
+    }
+
     fn finish_transfer_refresh(&mut self, force: bool) -> bool {
         self.refresh_file_transfer_jobs(force);
         let mut refresh_panels = false;
-        let terminal: Vec<FileTransferJob> = self
-            .file_transfer_jobs
+        let terminal: Vec<FileTransferJobSummary> = self
+            .file_transfer_summaries
             .iter()
-            .filter(|job| {
-                job.record.state.is_terminal()
-                    && !self.reported_transfer_jobs.contains(&job.record.id)
+            .filter(|summary| {
+                summary.record.state.is_terminal()
+                    && !self.reported_transfer_jobs.contains(&summary.record.id)
             })
             .cloned()
             .collect();
-        for job in terminal {
-            self.reported_transfer_jobs.insert(job.record.id);
-            self.report_transfer_job_terminal(&job);
+        for summary in terminal {
+            let id = summary.record.id;
+            self.reported_transfer_jobs.insert(id);
+            let detail = self
+                .file_transfer_jobs
+                .iter()
+                .find(|job| job.record.id == id)
+                .cloned()
+                .or_else(|| {
+                    self.file_transfer_service.clone().and_then(|service| {
+                        service.get_job(&self.transfer_owner(), id).ok().flatten()
+                    })
+                });
+            if matches!(
+                summary.record.state,
+                TransferJobState::Partial | TransferJobState::Failed
+            ) && detail.is_some()
+            {
+                self.report_transfer_job_terminal(detail.as_ref().expect("detail checked"));
+            } else {
+                self.report_transfer_summary_terminal(&summary);
+            }
             refresh_panels = true;
         }
         if refresh_panels && self.settings.behavior.refresh_after_operation {
@@ -250,7 +431,15 @@ impl Model {
         let now = now_unix();
         let id = job.record.id;
         self.next_job_id = self.next_job_id.max(id + 1);
-        self.file_transfer_jobs.push(job.clone());
+        let summary = summary_from_job(&job);
+        self.file_transfer_summaries
+            .retain(|existing| existing.record.id != id);
+        self.file_transfer_summaries.push(summary.clone());
+        if summary.needs_detail() || self.transfer_detail_expanded.contains(&id) {
+            self.file_transfer_jobs
+                .retain(|existing| existing.record.id != id);
+            self.file_transfer_jobs.push(job.clone());
+        }
         self.reported_transfer_jobs.remove(&id);
         self.dismissed_transfer_jobs.remove(&id);
         if job.record.state == TransferJobState::Failed {
@@ -617,9 +806,9 @@ impl Model {
     }
 
     pub fn has_active_file_transfers(&self) -> bool {
-        self.file_transfer_jobs.iter().any(|job| {
+        self.file_transfer_summaries.iter().any(|summary| {
             matches!(
-                job.record.state,
+                summary.record.state,
                 TransferJobState::Queued | TransferJobState::Running | TransferJobState::Stopping
             )
         })
@@ -666,15 +855,15 @@ impl Model {
         };
         let owner = self.transfer_owner();
         let ids: Vec<u64> = self
-            .file_transfer_jobs
+            .file_transfer_summaries
             .iter()
-            .filter(|job| {
+            .filter(|summary| {
                 matches!(
-                    job.record.state,
+                    summary.record.state,
                     TransferJobState::Queued | TransferJobState::Running | TransferJobState::Paused
                 )
             })
-            .map(|job| job.record.id)
+            .map(|summary| summary.record.id)
             .collect();
         for id in ids {
             let _ = service.request_stop(&owner, id, now_unix());
@@ -686,17 +875,17 @@ impl Model {
     pub fn transfer_progress(&self) -> Option<(f32, String)> {
         let mut fractions = Vec::new();
         if let Some(service) = &self.file_transfer_service {
-            for job in &self.file_transfer_jobs {
+            for summary in &self.file_transfer_summaries {
                 if matches!(
-                    job.record.state,
+                    summary.record.state,
                     TransferJobState::Queued
                         | TransferJobState::Running
                         | TransferJobState::Stopping
                 ) {
-                    if let Some((fraction, current)) = service.live_progress(job.record.id) {
+                    if let Some((fraction, current)) = service.live_progress(summary.record.id) {
                         fractions.push((fraction, current));
                     } else {
-                        fractions.push((job.fraction(), job.current_file()));
+                        fractions.push((summary.fraction(), String::new()));
                     }
                 }
             }
@@ -809,13 +998,16 @@ impl Model {
 
     pub fn transfer_dismiss(&mut self, id: u64) {
         let terminal = self
-            .file_transfer_jobs
+            .file_transfer_summaries
             .iter()
-            .find(|job| job.record.id == id)
-            .is_some_and(|job| job.record.state.is_terminal());
+            .find(|summary| summary.record.id == id)
+            .is_some_and(|summary| summary.record.state.is_terminal());
         if terminal {
             self.dismissed_transfer_jobs.insert(id);
+            self.file_transfer_summaries
+                .retain(|summary| summary.record.id != id);
             self.file_transfer_jobs.retain(|job| job.record.id != id);
+            self.transfer_detail_expanded.remove(&id);
         }
     }
 }
