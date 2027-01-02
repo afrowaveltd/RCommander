@@ -1388,7 +1388,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         if unsupported {
             return rename_no_replace_fallback(from, to);
         }
-        return Err(error);
+        Err(error)
     }
     #[cfg(windows)]
     {
