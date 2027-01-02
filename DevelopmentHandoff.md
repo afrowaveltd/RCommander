@@ -1,3 +1,52 @@
+# 2027-01-02 — CORE.UX.4 fast small-file transfers with reliable dispatch handoff
+
+**Original goal.** Deliver a focused improvement after PR #114: make thousands of small-file
+transfers fast and reliable in the existing durable queue while both panels stay usable, an
+urgent document can pass at a safe boundary, and restarts remain trustworthy with AI disabled;
+first establish a corrected, phase-separated baseline, fix dispatch/fairness correctness
+separately from performance, then remove measured overhead without weakening recovery.
+
+**Branch / commits / integration.** Short-lived branch `feat/core-ux-4-fast-small-files` from
+reviewed `main` `07815451` (after CORE.UX.3 squash `1d886a74`). Commits: `0bf683c9` benchmark
+label correction/clarification + instrumented harness; `ba0b08fc` dispatch correctness
+(reservations, useful yields, qualifying fairness); `fe65abdc` measured overhead removal
+(wait/summary/detail/refresh/per-file writes/boundary check) + help/locales/UI/tests; `0f8b2760`
+clippy/clippy-driven cleanup and deterministic acceptance harness; `55400182` session detail
+retention for review/retry; docs commit adds report/plan/status/handoff. Hosted CI/merge
+pending at the time of this handoff entry; preserved unrelated local
+`Docs/TokenHouse-2026-12-29.md`, untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+`package-lock.json` untouched.
+
+**Changed files / decisions.** `crates/rc-runtime/src/{file_transfers.rs,file_transfers/tests.rs}`
+(dispatch reservation/useful-yield/claim retry/fairness, completion wait/cheap state,
+summary/index/aggregate API, on-demand detail, combined safe persists, cheap boundary revision
+check, instrumented harness and deterministic acceptance/regression tests);
+`crates/rcommander/src/{model/file_transfers.rs,model/mod.rs,model/tests.rs,ui/transfer_window.rs}`
+(summary refresh, revision reuse, on-demand Details, session detail retention, exception and
+dismissal semantics preserved); EN/CS/AR locales both trees + `crates/rcommander/tests/i18n_keys.rs`;
+`Docs/File operations/{en,cs}.md`; `Docs/COREUX4-FastSmallFiles-2027-01-02.md`;
+`ImplementationPlan.md`; `ImplementationStatus.md`; `DevelopmentHandoff.md`.
+
+**Measurements (Windows 11 release harness, warm NTFS, 1,000×4 KiB, warm-up + 3 interleaved
+reps).** Baseline vs final median total: headless 9.89→6.61 s (-33.2%, 0.40→0.61 MiB/s), sync
+11.81→6.56 s (-44.4%, 0.34→0.61), old poll 10.32→6.73 s, new manager 6.62 s (baseline old poll
+83,000 rows/82 full loads → final manager 3,000 rows/2 full loads); direct comparable 2.67 s;
+writes/commits 7,004→4,004; sync wait rows decoded 1,445,000→3,000 and lock wait 1,177→49 ms.
+10,000×4 KiB final none 66.48 s/sync 66.33 s/manager 68.69 s vs baseline none 97.86 s; 64 MiB
+verify off/on queue 145.6/184.5 ms vs baseline 159.4/206.3 ms; nested 1,000-file tree exact
+6.45 s none / 7.13 s manager (baseline nested harness comparison skipped due fixed assertion).
+
+**Verification.** Local gates green on final tree: fmt 0, strict Clippy 0, focused coreux4 dispatch
+8/perf 5/file_transfers 70 (3 ignored)/model 135/UI 3/i18n 8, workspace 101 suites/5086 passed/
+0 failed/48 ignored, all-targets 87/5063/0/48, Windows GNU cross-check 0, workspace release build
+0. See report for tests/fault distinctions/limits. No real hardware, model download, paid
+inference or release.
+
+**Next recommended step.** Push/open PR, wait required hosted CI on final head, merge squash,
+verify main, record CI run/squash sha in report/status/handoff, and delete only this merged branch
+and disposable outputs. Remaining costs/limits are listed in the report; no further CORE.UX slice
+claimed.
+
 # 2027-01-02 — CORE.UX.3 real transfer priority and responsive controls handoff
 
 **Original goal.** Deliver CORE.UX.3 after PR #113: close the narrow no-replace fallback safety
