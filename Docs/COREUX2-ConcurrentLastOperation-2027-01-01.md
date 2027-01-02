@@ -184,4 +184,22 @@ Windows 11, isolated temporary profiles, `--offline --locked`, commit `a02b1a25`
   kill, power loss or hardware USB/network/HDD test. No paid inference, model download, release
   or external publication was performed.
 
-Hosted CI / PR / merge evidence is recorded below after delivery (PR and run references).
+## Hosted CI and delivery
+
+- [PR #113](https://github.com/afrowaveltd/RCommander/pull/113) final head
+  `cd11034e402c45086ba2ed42dc8937a3f7ff757d` passed hosted Quality gates
+  [run 53222091049](https://github.com/afrowaveltd/RCommander/actions/runs/53222091049)
+  (`Linux workspace` success including workspace tests, strict Clippy and release build;
+  `Windows authentication guard` success; optional Real SFTP, Headless UI snapshots and Windows
+  downloadable test build skipped as opt-in).
+- The first hosted attempt [run 53218792806](https://github.com/afrowaveltd/RCommander/actions/runs/53218792806)
+  on head `67bec5d9` passed Linux tests but failed Linux Clippy only on a Linux-cfg
+  `needless_return` in `rename_no_replace`; fixed in `cd11034e`, rerun green. Linux workspace tests
+  on the final code exercised the real `renameat2(RENAME_NOREPLACE)` claim/publication path.
+- Squash-merged into `main` as `1672b653abdc55c17469833777e9a32f15d10f78`
+  (`CORE.UX.2: preserve concurrent changes at the last filesystem operation (#113)`).
+  `main` was fetched and verified: our code and documentation tree matches tested head
+  `cd11034e`; the only additional `main` file is the unrelated concurrent
+  `Docs/TokenHouse-2026-12-29.md` commit `44eb4fea`. Short-lived branch deleted locally and on
+  the remote. Preserved untracked files untouched. No release, paid inference, model download or
+  external publication was performed. CORE.UX is not complete.

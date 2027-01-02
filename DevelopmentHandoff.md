@@ -5,10 +5,16 @@ editor save at source cleanup must survive with both versions reported; a late d
 publication, rollback or startup restore must survive without overwriting competitors; MCP copy
 must bind its result to the exact submitted job without holding the model lock across the wait.
 
-**Branch / commits.** `feat/core-ux-2-concurrent-last-op` from `main` `84d50fb0` (PR #112
-merged at `ed453486`): `a02b1a25` `fix(coreux): preserve concurrent changes at last filesystem
-operation` plus accompanying documentation commit. Preserved untracked files
-`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` remain untouched.
+**Branch / commits / delivery.** Short-lived `feat/core-ux-2-concurrent-last-op` from `main`
+`84d50fb0` (PR #112 merged at `ed453486`): `a02b1a25` implementation, `67bec5d9` docs,
+`cd11034e` Linux Clippy `needless_return` fix; delivered as [PR #113](https://github.com/afrowaveltd/RCommander/pull/113),
+hosted Quality gates [run 53222091049](https://github.com/afrowaveltd/RCommander/actions/runs/53222091049)
+green on `cd11034e` (Linux workspace incl. workspace tests, strict Clippy, release; Windows
+authentication guard; optional jobs skipped), squash-merged into `main` as
+`1672b653abdc55c17469833777e9a32f15d10f78`, local `main` fetched and verified (tested tree plus
+the unrelated concurrent `Docs/TokenHouse-2026-12-29.md` commit `44eb4fea`). Branch deleted
+locally and remotely. Preserved untracked files `hermes-backup-2026-12-26-012521-ad77c0a0.zip`
+and `package-lock.json` remain untouched.
 
 **Changed files.** `crates/rc-core/src/ops.rs` (no-replace rename/restore helpers, exclusive
 cleanup claim primitive and verification/restoration, deterministic barriers, shared walker
@@ -32,15 +38,17 @@ in-place open-handle writers and platforms without no-replace support documented
 file/symlink fallback is not a single atomic unlink; directory no-replace fallback unsupported;
 deterministic hooks/faults simulate crash boundaries, not real process kill/power loss/hardware.
 
-**Verification.** Local gates on commit `a02b1a25` (Windows 11, isolated profiles, `--offline --locked`):
+**Verification.** Hosted CI: run `53222091049` green on final head `cd11034e` (earlier run
+`53218792806` failed Linux Clippy only on a Linux-cfg `needless_return`; fixed and rerun).
+Local gates on commit `a02b1a25` (Windows 11, isolated profiles, `--offline --locked`):
 fmt exit 0; strict workspace all-targets clippy exit 0; workspace tests exit 0 (101 suites,
 5 049 passed, 0 failed, 46 ignored); all-targets exit 0 (87 suites, 5 026 passed, 0 failed,
 46 ignored); Windows GNU cross-check exit 0 (1m51s); release build exit 0 (7m17s); EN/CS/AR
 locale trees byte-identical. Focused `rc-runtime file_transfers::tests` 43 passed + 1 ignored
 benchmark; `rc-core --lib` 1 061 passed + 4 ignored; `agent_host::tests::mcp_` 5 passed; model
 tests 133 passed in the workspace run. Deterministic hooks/faults simulate crash/restart
-boundaries; no real OS kill/power loss/hardware test. Hosted CI/PR/merge evidence is recorded
-in status/report after delivery.
+boundaries; no real OS kill/power loss/hardware test. Linux hosted tests exercised the real
+`renameat2(RENAME_NOREPLACE)` path.
 
 **Known risks / unverified.** No real OS process termination, power-loss or USB/network/HDD
 hardware test; no new hardware benchmarks. Directory entries themselves use empty-directory

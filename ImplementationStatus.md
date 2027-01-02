@@ -1,3 +1,24 @@
+## 2027-01-01 — CORE.UX.2 concurrent last-operation delivery and main verification
+
+[PR #113](https://github.com/afrowaveltd/RCommander/pull/113) final head
+`cd11034e402c45086ba2ed42dc8937a3f7ff757d` passed hosted Quality gates
+[run 53222091049](https://github.com/afrowaveltd/RCommander/actions/runs/53222091049)
+(`Linux workspace` success including workspace tests, strict Clippy and release build;
+`Windows authentication guard` success; optional Real SFTP, Headless UI snapshots and Windows
+downloadable test build skipped). The earlier run `53218792806` on head `67bec5d9` passed Linux
+tests but failed Linux Clippy on a Linux-only `needless_return` in `rename_no_replace`, fixed in
+`cd11034e`; the Linux test run exercised the real `renameat2(RENAME_NOREPLACE)` path.
+
+Squash-merged into `main` as `1672b653abdc55c17469833777e9a32f15d10f78`; local `main` fetched and
+verified, matching tested code/docs except the unrelated concurrent `Docs/TokenHouse-2026-12-29.md`
+commit `44eb4fea`. `feat/core-ux-2-concurrent-last-op` deleted locally and on the remote. Full local
+gates on the implementation commit `a02b1a25` (fmt, strict clippy, workspace 101/5 049/0 failed/46
+ignored, all-targets 87/5 026/0/46, Windows GNU check, release, locale parity) remain recorded
+below; report with all limits:
+[Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md](Docs/COREUX2-ConcurrentLastOperation-2027-01-01.md).
+Preserved untracked `hermes-backup-*.zip` and `package-lock.json` untouched. No release, paid
+inference, model download or external publication. CORE.UX is not complete.
+
 ## 2027-01-01 — CORE.UX.2 concurrent changes at the last filesystem operation
 
 Implemented on short-lived branch `feat/core-ux-2-concurrent-last-op` from `main` `84d50fb0`
