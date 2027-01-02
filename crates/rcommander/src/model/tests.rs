@@ -3305,6 +3305,7 @@ fn transfer_manager_refreshes_summaries_without_full_job_decoding_and_loads_deta
     }
     model.dismissed_transfer_jobs.clear();
     model.transfer_detail_expanded.clear();
+    model.transfer_detail_retained.clear();
     model.file_transfer_jobs.clear();
     service.reset_metrics_for_test();
     model.refresh_file_transfer_jobs(true);

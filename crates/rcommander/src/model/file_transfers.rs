@@ -129,7 +129,7 @@ impl Model {
                 .file_transfer_summaries
                 .iter()
                 .any(|summary| summary.record.id == id && summary.needs_detail());
-            if !needs_detail {
+            if !needs_detail && !self.transfer_detail_retained.contains(&id) {
                 self.file_transfer_jobs.retain(|job| job.record.id != id);
             }
             return true;
@@ -210,6 +210,7 @@ impl Model {
             .map(|summary| summary.record.id)
             .collect();
         self.transfer_detail_expanded.retain(|id| ids.contains(id));
+        self.transfer_detail_retained.retain(|id| ids.contains(id));
         self.file_transfer_jobs
             .retain(|job| ids.contains(&job.record.id));
         // Load full detail only for exception panels (failed items) or explicitly expanded jobs.
@@ -217,7 +218,9 @@ impl Model {
             .file_transfer_summaries
             .iter()
             .filter(|summary| {
-                summary.needs_detail() || self.transfer_detail_expanded.contains(&summary.record.id)
+                summary.needs_detail()
+                    || self.transfer_detail_expanded.contains(&summary.record.id)
+                    || self.transfer_detail_retained.contains(&summary.record.id)
             })
             .cloned()
             .collect();
@@ -250,6 +253,7 @@ impl Model {
         self.file_transfer_jobs.retain(|job| {
             let id = job.record.id;
             self.transfer_detail_expanded.contains(&id)
+                || self.transfer_detail_retained.contains(&id)
                 || self
                     .file_transfer_summaries
                     .iter()
@@ -434,12 +438,13 @@ impl Model {
         let summary = summary_from_job(&job);
         self.file_transfer_summaries
             .retain(|existing| existing.record.id != id);
-        self.file_transfer_summaries.push(summary.clone());
-        if summary.needs_detail() || self.transfer_detail_expanded.contains(&id) {
-            self.file_transfer_jobs
-                .retain(|existing| existing.record.id != id);
-            self.file_transfer_jobs.push(job.clone());
-        }
+        self.file_transfer_summaries.push(summary);
+        // Jobs started in this session retain their exact detail for review/exception actions;
+        // boot-loaded history remains summary-only unless expanded on demand.
+        self.transfer_detail_retained.insert(id);
+        self.file_transfer_jobs
+            .retain(|existing| existing.record.id != id);
+        self.file_transfer_jobs.push(job.clone());
         self.reported_transfer_jobs.remove(&id);
         self.dismissed_transfer_jobs.remove(&id);
         if job.record.state == TransferJobState::Failed {
@@ -1008,6 +1013,7 @@ impl Model {
                 .retain(|summary| summary.record.id != id);
             self.file_transfer_jobs.retain(|job| job.record.id != id);
             self.transfer_detail_expanded.remove(&id);
+            self.transfer_detail_retained.remove(&id);
         }
     }
 }
