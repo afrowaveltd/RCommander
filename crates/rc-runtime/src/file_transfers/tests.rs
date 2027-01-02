@@ -2880,3 +2880,74 @@ fn same_content_destination_identity_change_keeps_source() {
     assert_eq!(fs::read(&src).unwrap(), b"identical bytes");
     assert_eq!(fs::read(&target).unwrap(), b"identical bytes");
 }
+
+struct ResetFallbackTest;
+impl Drop for ResetFallbackTest {
+    fn drop(&mut self) {
+        rc_core::ops::set_no_replace_fallback_for_test(None, None);
+    }
+}
+
+#[test]
+fn fallback_claim_source_replacement_preserves_both_and_recovers_after_reopen() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("fallback-move.txt");
+    let dest = dir.path().join("fallback-move-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"source version 1");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_400_000).unwrap();
+    let id = job.id();
+    let target = dest.join("fallback-move.txt");
+    let hook_src = src.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetFallbackTest;
+    rc_core::ops::set_no_replace_fallback_for_test(
+        Some(src.clone()),
+        Some(Arc::new(move |point, from, _to| {
+            if point == rc_core::ops::NoReplaceFallbackPoint::AfterLink
+                && from == hook_src.as_path()
+                && !seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let replacement = hook_src.with_extension("editor-save");
+                fs::write(&replacement, b"source version 2").unwrap();
+                fs::rename(&replacement, &hook_src).unwrap();
+            }
+            Ok(())
+        })),
+    );
+    service.start_job(&auth, id, 1_981_400_001).unwrap();
+    let result = wait(&service, &auth, id);
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_ne!(result.state(), TransferJobState::Completed);
+    assert_eq!(fs::read(&src).unwrap(), b"source version 2");
+    assert_eq!(fs::read(&target).unwrap(), b"source version 1");
+    let claim = result.items[0]
+        .cleanup_claim_path
+        .clone()
+        .expect("fallback claim must remain journaled for recovery");
+    assert_eq!(fs::read(&claim).unwrap(), b"source version 1");
+
+    // Reopen the profile: recovery inspects the journaled claim, keeps the newer source v2 and
+    // the verified destination v1, and removes only the redundant private claim duplicate.
+    let service2 = reopen_service(&dir);
+    let auth2 = auth.clone();
+    service2.reconcile_startup(1_981_400_010).unwrap();
+    assert_eq!(fs::read(&src).unwrap(), b"source version 2");
+    assert_eq!(fs::read(&target).unwrap(), b"source version 1");
+    assert!(!claim.exists(), "matching duplicate claim is cleaned");
+    let recovered = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(recovered.items[0].state, TransferItemState::Failed);
+    assert_eq!(
+        recovered.items[0].error_code.as_deref(),
+        Some("source_changed_after_publish")
+    );
+    assert!(recovered.items[0].cleanup_claim_path.is_none());
+    let message = recovered.items[0].error_message.as_deref().unwrap_or("");
+    assert!(message.contains(&src.display().to_string()), "{message}");
+    assert!(message.contains(&target.display().to_string()), "{message}");
+}
