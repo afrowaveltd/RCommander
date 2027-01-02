@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Shared cancellation and pause flag. Workers consult it between chunks and items so a paused
 /// job stops writing promptly without losing its place; cancellation is distinct from pausing.
@@ -62,6 +62,75 @@ impl CancelToken {
         } else {
             Ok(())
         }
+    }
+}
+
+/// Live-transfer pacing limit shared between the durable worker and its control API. A value of
+/// zero (or an unset control) means unlimited. `set_initial_if_unset` lets a fresh worker adopt
+/// the persisted requested limit without overwriting a newer edit that raced worker startup.
+#[derive(Debug)]
+pub struct RateLimitControl {
+    configured: AtomicBool,
+    limit_bytes_per_sec: AtomicU64,
+}
+
+impl RateLimitControl {
+    pub fn new() -> Self {
+        Self {
+            configured: AtomicBool::new(false),
+            limit_bytes_per_sec: AtomicU64::new(0),
+        }
+    }
+
+    pub fn with_limit(limit: Option<u64>) -> Self {
+        let control = Self::new();
+        control.set_limit(limit);
+        control
+    }
+
+    pub fn set_limit(&self, limit: Option<u64>) {
+        self.limit_bytes_per_sec
+            .store(limit.unwrap_or(0), Ordering::SeqCst);
+        self.configured.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_initial_if_unset(&self, limit: Option<u64>) {
+        if self
+            .configured
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.limit_bytes_per_sec
+                .store(limit.unwrap_or(0), Ordering::SeqCst);
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.configured.load(Ordering::SeqCst)
+    }
+
+    pub fn limit(&self) -> Option<u64> {
+        if !self.is_configured() {
+            return None;
+        }
+        match self.limit_bytes_per_sec.load(Ordering::SeqCst) {
+            0 => None,
+            value => Some(value),
+        }
+    }
+
+    pub fn effective_limit(&self, fallback: Option<u64>) -> Option<u64> {
+        if self.is_configured() {
+            self.limit()
+        } else {
+            fallback.filter(|limit| *limit > 0)
+        }
+    }
+}
+
+impl Default for RateLimitControl {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -208,6 +277,90 @@ pub enum PublicationPoint {
 pub type PublicationHook = std::sync::Arc<dyn Fn(PublicationPoint, &Path) + Send + Sync>;
 type StageCreatedCallback<'a> = &'a mut dyn FnMut(&Path, Option<&str>) -> CoreResult<()>;
 
+/// Deterministic observation points inside the no-replace fallback used on platforms or
+/// filesystems without an atomic no-replace rename. Test-only; production leaves the hook unset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoReplaceFallbackPoint {
+    /// The new link exists at the destination; the source name has not been touched yet.
+    AfterLink,
+    /// Immediately before the source name is moved to a private sibling name for inspection.
+    BeforeSourceRemoval,
+    /// Immediately before the verified private duplicate is removed after the source name moved.
+    BeforePrivateCleanup,
+}
+
+#[doc(hidden)]
+pub type NoReplaceFallbackHook = std::sync::Arc<
+    dyn Fn(NoReplaceFallbackPoint, &Path, &Path) -> std::io::Result<()> + Send + Sync,
+>;
+
+struct NoReplaceFallbackTestControl {
+    prefix: PathBuf,
+    hook: Option<NoReplaceFallbackHook>,
+}
+
+fn no_replace_fallback_test_control()
+-> &'static std::sync::Mutex<Option<NoReplaceFallbackTestControl>> {
+    static CONTROL: std::sync::OnceLock<std::sync::Mutex<Option<NoReplaceFallbackTestControl>>> =
+        std::sync::OnceLock::new();
+    CONTROL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+static NO_REPLACE_FALLBACK_TEST_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Test-only: force [`rename_no_replace`] for paths below `prefix` to use the documented
+/// fallback and invoke `hook` at its observation points. Always clear with `(None, None)`.
+#[doc(hidden)]
+pub fn set_no_replace_fallback_for_test(
+    prefix: Option<PathBuf>,
+    hook: Option<NoReplaceFallbackHook>,
+) {
+    let mut control = no_replace_fallback_test_control()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    match prefix {
+        Some(prefix) => {
+            *control = Some(NoReplaceFallbackTestControl { prefix, hook });
+            NO_REPLACE_FALLBACK_TEST_ENABLED.store(true, Ordering::SeqCst);
+        }
+        None => {
+            *control = None;
+            NO_REPLACE_FALLBACK_TEST_ENABLED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn force_no_replace_fallback_for_test(from: &Path) -> bool {
+    if !NO_REPLACE_FALLBACK_TEST_ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
+    no_replace_fallback_test_control()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|control| from.starts_with(&control.prefix))
+}
+
+fn call_no_replace_fallback_hook(
+    point: NoReplaceFallbackPoint,
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
+    let hook = {
+        let control = no_replace_fallback_test_control()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        control
+            .as_ref()
+            .filter(|control| from.starts_with(&control.prefix))
+            .and_then(|control| control.hook.clone())
+    };
+    match hook {
+        Some(hook) => hook(point, from, to),
+        None => Ok(()),
+    }
+}
+
 fn publication_hook() -> &'static std::sync::Mutex<Option<PublicationHook>> {
     static HOOK: std::sync::OnceLock<std::sync::Mutex<Option<PublicationHook>>> =
         std::sync::OnceLock::new();
@@ -252,6 +405,10 @@ pub struct TransferOptions {
     pub buffer_size: usize,
     /// Optional pacing limit for staged writes.
     pub rate_limit_bytes_per_sec: Option<u64>,
+    /// Optional live pacing control. When present it overrides
+    /// `rate_limit_bytes_per_sec` once configured and lets a running job's limit be changed
+    /// between staging chunks (within one chunk plus the 20 ms pacer wake bound).
+    pub rate_limit_control: Option<Arc<RateLimitControl>>,
     /// Test-only fault injection.
     pub fault: Option<TransferFault>,
     /// Test-only: simulate a genuine cross-device move even on the same volume.
@@ -277,6 +434,7 @@ impl Default for TransferOptions {
             verify: false,
             buffer_size: 256 * 1024,
             rate_limit_bytes_per_sec: None,
+            rate_limit_control: None,
             fault: None,
             force_cross_device: false,
             expected_target: None,
@@ -873,7 +1031,7 @@ pub fn stage_file_copy(
     let buffer_size = opts.buffer_size.max(1);
     let mut buf = vec![0u8; buffer_size];
     let mut written = 0u64;
-    let started = std::time::Instant::now();
+    let mut pacing = RatePacing::new(opts.rate_limit_bytes_per_sec);
     let write_result: CoreResult<()> = (|| {
         loop {
             cancel.checkpoint()?;
@@ -895,9 +1053,12 @@ pub fn stage_file_copy(
                     ..Progress::default()
                 });
             }
-            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
-                pace_rate(written, limit, started, cancel)?;
-            }
+            pacing.pace(
+                written,
+                opts.rate_limit_bytes_per_sec,
+                opts.rate_limit_control.as_deref(),
+                cancel,
+            )?;
         }
         if opts.fault == Some(TransferFault::CorruptWrittenData) {
             output.sync_all().map_err(|e| CoreError::io(dest, e))?;
@@ -1077,7 +1238,7 @@ pub fn stage_append_file(
     let mut input = fs::File::open(src).map_err(|e| CoreError::io(src, e))?;
     let mut buf = vec![0u8; opts.buffer_size.max(1)];
     let mut written = 0u64;
-    let started = std::time::Instant::now();
+    let mut pacing = RatePacing::new(opts.rate_limit_bytes_per_sec);
     let write_result: CoreResult<()> = (|| {
         loop {
             cancel.checkpoint()?;
@@ -1099,9 +1260,12 @@ pub fn stage_append_file(
                     ..Progress::default()
                 });
             }
-            if let Some(limit) = opts.rate_limit_bytes_per_sec.filter(|limit| *limit > 0) {
-                pace_rate(written, limit, started, cancel)?;
-            }
+            pacing.pace(
+                written,
+                opts.rate_limit_bytes_per_sec,
+                opts.rate_limit_control.as_deref(),
+                cancel,
+            )?;
         }
         if opts.fault == Some(TransferFault::CorruptWrittenData) {
             use std::io::{Seek, SeekFrom};
@@ -1193,21 +1357,55 @@ fn fault_write_error(fault: TransferFault, dest: &Path) -> CoreResult<()> {
     }
 }
 
-fn pace_rate(
-    written: u64,
-    limit: u64,
-    started: std::time::Instant,
-    cancel: &CancelToken,
-) -> CoreResult<()> {
-    let expected = std::time::Duration::from_secs_f64(written as f64 / limit as f64);
-    loop {
-        cancel.checkpoint()?;
-        let now = started.elapsed();
-        if now >= expected {
-            return Ok(());
+struct RatePacing {
+    limit: Option<u64>,
+    baseline_written: u64,
+    baseline: std::time::Instant,
+}
+
+impl RatePacing {
+    fn new(limit: Option<u64>) -> Self {
+        Self {
+            limit: limit.filter(|value| *value > 0),
+            baseline_written: 0,
+            baseline: std::time::Instant::now(),
         }
-        let remaining = expected - now;
-        std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+    }
+
+    /// Pace staged writes against the current limit. A limit change starts a new accounting
+    /// baseline at the current byte count, so lowering takes effect from the next chunk without
+    /// retroactive debt, and raising/removing the limit stops sleeping within one 20 ms wake.
+    /// The maximum overshoot is one copy buffer chunk plus the 20 ms wake latency.
+    fn pace(
+        &mut self,
+        written: u64,
+        fallback_limit: Option<u64>,
+        control: Option<&RateLimitControl>,
+        cancel: &CancelToken,
+    ) -> CoreResult<()> {
+        loop {
+            cancel.checkpoint()?;
+            let current = control
+                .map(|control| control.effective_limit(fallback_limit))
+                .unwrap_or(fallback_limit)
+                .filter(|limit| *limit > 0);
+            if current != self.limit {
+                self.limit = current;
+                self.baseline = std::time::Instant::now();
+                self.baseline_written = written;
+            }
+            let Some(limit) = self.limit else {
+                return Ok(());
+            };
+            let bytes = written.saturating_sub(self.baseline_written);
+            let expected = std::time::Duration::from_secs_f64(bytes as f64 / limit as f64);
+            let elapsed = self.baseline.elapsed();
+            if elapsed >= expected {
+                return Ok(());
+            }
+            let remaining = expected - elapsed;
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+        }
     }
 }
 
@@ -1359,6 +1557,9 @@ fn path_exists(path: &Path) -> bool {
 /// by removing the source name; directories return `Unsupported` instead of using a replacing
 /// rename. Callers must handle `AlreadyExists` without overwriting the competing entry.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    if force_no_replace_fallback_for_test(from) {
+        return rename_no_replace_fallback(from, to);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::ffi::CString;
@@ -1419,6 +1620,167 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+fn entry_identity(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::symlink_metadata(path).ok()?;
+        Some(format!("unix-entry:{}:{}", metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        windows_file_identity(path).map(|(volume, index)| format!("win-entry:{volume}:{index}"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path_identity(path)
+    }
+}
+
+fn entry_kind(path: &Path) -> Option<String> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    Some(if metadata.file_type().is_symlink() {
+        "symlink".into()
+    } else if metadata.is_dir() {
+        "dir".into()
+    } else if metadata.is_file() {
+        "file".into()
+    } else {
+        "special".into()
+    })
+}
+
+fn entry_matches(path: &Path, identity: Option<&str>, kind: &str) -> bool {
+    entry_kind(path).as_deref() == Some(kind)
+        && match (identity, entry_identity(path).as_deref()) {
+            (Some(expected), Some(current)) => expected == current,
+            (None, None) => true,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+        }
+}
+
+fn unique_absent_private_sibling(path: &Path, tag: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..16 {
+        let candidate = temp_sibling(path, tag);
+        match fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a private sibling name",
+    ))
+}
+
+/// Restore an inspected private entry to a public name without replacing an occupant. On
+/// success the private hard link is intentionally kept as a preserved copy: without an atomic
+/// no-replace rename or conditional unlink, unlinking it could lose the only link if the public
+/// name is replaced again immediately. The error message names the preserved path.
+fn restore_private_preserving_copy(private: &Path, public: &Path) -> String {
+    match fs::hard_link(private, public) {
+        Ok(()) => format!(
+            "{} (restored; extra preserved link kept at {})",
+            public.display(),
+            private.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => format!(
+            "{} (occupied by competing data; preserved at {})",
+            public.display(),
+            private.display()
+        ),
+        Err(error) => format!(
+            "{} (restore failed: {error}; preserved at {})",
+            public.display(),
+            private.display()
+        ),
+    }
+}
+
+/// Undo the link we just created at `to` after a failed source removal, without deleting a
+/// competing replacement that may now occupy the destination name.
+fn rollback_fallback_link(
+    from: &Path,
+    to: &Path,
+    linked_identity: Option<&str>,
+    linked_kind: &str,
+    cause: std::io::Error,
+) -> std::io::Error {
+    if !entry_matches(to, linked_identity, linked_kind) {
+        // Either the destination is gone or a competitor replaced it. Never unlink it.
+        return std::io::Error::new(
+            cause.kind(),
+            format!(
+                "{cause}; no-replace fallback did not remove destination {} because it no longer matches the just-created link; any competing data there and source {} were preserved",
+                to.display(),
+                from.display()
+            ),
+        );
+    }
+    let private = match unique_absent_private_sibling(to, "nrfallback-undo") {
+        Ok(private) => private,
+        Err(error) => {
+            return std::io::Error::new(
+                cause.kind(),
+                format!(
+                    "{cause}; source {} and destination {} were preserved; could not allocate cleanup name ({error})",
+                    from.display(),
+                    to.display()
+                ),
+            );
+        }
+    };
+    match fs::rename(to, &private) {
+        Ok(()) => {
+            if entry_matches(&private, linked_identity, linked_kind) {
+                match fs::remove_file(&private) {
+                    Ok(()) => cause,
+                    Err(error) => std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "{cause}; source {} preserved; previous destination link preserved at {} because cleanup failed ({error})",
+                            from.display(),
+                            private.display()
+                        ),
+                    ),
+                }
+            } else {
+                // A competitor arrived between our check and the rename. Put it back without
+                // replacing and keep the inspected private entry as a preserved copy.
+                let restored = restore_private_preserving_copy(&private, to);
+                std::io::Error::new(
+                    cause.kind(),
+                    format!(
+                        "{cause}; competing destination preserved: {restored}; source {} preserved",
+                        from.display()
+                    ),
+                )
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => cause,
+        Err(error) => std::io::Error::new(
+            cause.kind(),
+            format!(
+                "{cause}; source {} preserved; destination {} left untouched after cleanup error ({error})",
+                from.display(),
+                to.display()
+            ),
+        ),
+    }
+}
+
+/// Move a directory entry without replacing an existing destination entry.
+///
+/// Linux uses `renameat2(RENAME_NOREPLACE)` and Windows uses `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`. On other platforms, or filesystems reporting the no-replace
+/// operation as unsupported, regular files and symlinks fall back to an atomic hard link followed
+/// by a safely inspected removal of the source name: the source name is moved to a unique
+/// private sibling before its identity is checked, so an editor's atomic replacement (or a
+/// competing destination replacement) is restored/preserved instead of being unlinked by name.
+/// Directories return `Unsupported` instead of using a replacing rename. Callers must handle
+/// `AlreadyExists` without overwriting the competing entry.
 fn rename_no_replace_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
@@ -1428,11 +1790,102 @@ fn rename_no_replace_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
         ));
     }
     fs::hard_link(from, to)?;
-    if let Err(error) = fs::remove_file(from) {
-        let _ = fs::remove_file(to);
-        return Err(error);
+    let linked_identity = entry_identity(to);
+    let linked_kind = entry_kind(to).unwrap_or_else(|| "file".into());
+    if let Err(error) = call_no_replace_fallback_hook(NoReplaceFallbackPoint::AfterLink, from, to) {
+        return Err(rollback_fallback_link(
+            from,
+            to,
+            linked_identity.as_deref(),
+            &linked_kind,
+            error,
+        ));
     }
-    Ok(())
+    if let Err(error) =
+        call_no_replace_fallback_hook(NoReplaceFallbackPoint::BeforeSourceRemoval, from, to)
+    {
+        return Err(rollback_fallback_link(
+            from,
+            to,
+            linked_identity.as_deref(),
+            &linked_kind,
+            error,
+        ));
+    }
+    let private = match unique_absent_private_sibling(from, "nrfallback-src") {
+        Ok(private) => private,
+        Err(error) => {
+            return Err(rollback_fallback_link(
+                from,
+                to,
+                linked_identity.as_deref(),
+                &linked_kind,
+                error,
+            ));
+        }
+    };
+    match fs::rename(from, &private) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // The source name disappeared after the link was established; the linked object is
+            // already preserved at the destination.
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(rollback_fallback_link(
+                from,
+                to,
+                linked_identity.as_deref(),
+                &linked_kind,
+                error,
+            ));
+        }
+    }
+    if !entry_matches(&private, linked_identity.as_deref(), &linked_kind) {
+        // A newer source version was moved here by the atomic rename. Preserve it back at the
+        // source path (without replacing any newer occupant) and keep the linked version at the
+        // destination untouched.
+        let restored = restore_private_preserving_copy(&private, from);
+        return Err(std::io::Error::other(format!(
+            "no-replace rename fallback detected a concurrent source replacement at {}; linked version preserved at {}; newer version preserved at {}",
+            from.display(),
+            to.display(),
+            restored
+        )));
+    }
+    if let Err(error) =
+        call_no_replace_fallback_hook(NoReplaceFallbackPoint::BeforePrivateCleanup, from, to)
+    {
+        let restored = restore_private_preserving_copy(&private, from);
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; no-replace fallback preserved source version at {} and destination {}",
+                restored,
+                to.display()
+            ),
+        ));
+    }
+    if !entry_matches(to, linked_identity.as_deref(), &linked_kind) {
+        let restored = restore_private_preserving_copy(&private, from);
+        return Err(std::io::Error::other(format!(
+            "no-replace rename fallback detected a competing replacement at destination {}; competing data preserved there; source version preserved at {}",
+            to.display(),
+            restored
+        )));
+    }
+    match fs::remove_file(&private) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!(
+                "no-replace rename fallback moved source to destination {} but could not remove private duplicate {} ({error}); original preserved at {}",
+                to.display(),
+                private.display(),
+                private.display()
+            ),
+        )),
+    }
 }
 
 /// Restore a backup/job-owned object into a destination path without overwriting a competing
@@ -3451,5 +3904,179 @@ mod coreux2_tests {
         assert!(matches!(outcome, ClaimedSourceResult::Preserved { .. }));
         assert_eq!(fs::read(&src).unwrap(), b"version 1");
         assert_eq!(fs::read(&claim).unwrap(), b"unrelated");
+    }
+
+    static FALLBACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct FallbackTestReset;
+    impl Drop for FallbackTestReset {
+        fn drop(&mut self) {
+            set_no_replace_fallback_for_test(None, None);
+        }
+    }
+
+    fn fallback_atomically_replace(target: &Path, bytes: &[u8]) {
+        let temporary = target.with_extension("rcux-replacement-tmp");
+        write(&temporary, bytes);
+        fs::rename(&temporary, target).unwrap();
+    }
+
+    #[test]
+    fn no_replace_fallback_normal_rename_removes_source_and_keeps_no_private_files() {
+        let _lock = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = FallbackTestReset;
+        set_no_replace_fallback_for_test(Some(dir.path().to_path_buf()), None);
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("dest.bin");
+        write(&src, b"original-payload");
+        rename_no_replace(&src, &dst).expect("fallback rename");
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"original-payload");
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains("nrfallback"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn no_replace_fallback_preserves_editor_replacement_after_link() {
+        let _lock = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = FallbackTestReset;
+        let src = dir.path().join("draft.txt");
+        let dst = dir.path().join("claim.txt");
+        write(&src, b"source version 1");
+        let hook_src = src.clone();
+        set_no_replace_fallback_for_test(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(move |point, from, _to| {
+                if point == NoReplaceFallbackPoint::AfterLink && from == hook_src {
+                    fallback_atomically_replace(&hook_src, b"source version 2");
+                }
+                Ok(())
+            })),
+        );
+        let error = rename_no_replace(&src, &dst).expect_err("replacement must be reported");
+        assert!(
+            error.to_string().contains("source replacement"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"source version 2");
+        assert_eq!(fs::read(&dst).unwrap(), b"source version 1");
+        // The error names the preserved location of the linked version and the newer version
+        // stays at the public source path.
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path != &src && path != &dst)
+            .collect();
+        assert!(
+            leftovers
+                .iter()
+                .any(|path| fs::read(path).unwrap() == b"source version 2"),
+            "restored source's extra preserved link should exist: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn no_replace_fallback_failed_source_removal_preserves_competing_destination() {
+        let _lock = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = FallbackTestReset;
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("dest.bin");
+        write(&src, b"source bytes");
+        let hook_dst = dst.clone();
+        set_no_replace_fallback_for_test(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(move |point, _from, _to| {
+                if point == NoReplaceFallbackPoint::BeforeSourceRemoval {
+                    fallback_atomically_replace(&hook_dst, b"competing destination");
+                    return Err(std::io::Error::other("simulated source removal failure"));
+                }
+                Ok(())
+            })),
+        );
+        let error = rename_no_replace(&src, &dst).expect_err("removal failure");
+        assert!(
+            error.to_string().contains("competing"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"source bytes");
+        assert_eq!(fs::read(&dst).unwrap(), b"competing destination");
+    }
+
+    #[test]
+    fn no_replace_fallback_rollback_does_not_delete_our_link_when_source_removal_fails() {
+        let _lock = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = FallbackTestReset;
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("dest.bin");
+        write(&src, b"source bytes");
+        set_no_replace_fallback_for_test(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(move |point, _from, _to| {
+                if point == NoReplaceFallbackPoint::BeforeSourceRemoval {
+                    return Err(std::io::Error::other("simulated source removal failure"));
+                }
+                Ok(())
+            })),
+        );
+        let error = rename_no_replace(&src, &dst).expect_err("removal failure");
+        assert!(
+            error
+                .to_string()
+                .contains("simulated source removal failure"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"source bytes");
+        assert!(!dst.exists(), "rolled back link must not be left behind");
+    }
+
+    #[test]
+    fn no_replace_fallback_competing_replacement_before_private_cleanup_preserves_both() {
+        let _lock = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = FallbackTestReset;
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("dest.bin");
+        write(&src, b"original source bytes");
+        let hook_dst = dst.clone();
+        set_no_replace_fallback_for_test(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(move |point, _from, _to| {
+                if point == NoReplaceFallbackPoint::BeforePrivateCleanup {
+                    fallback_atomically_replace(&hook_dst, b"late competitor");
+                }
+                Ok(())
+            })),
+        );
+        let error = rename_no_replace(&src, &dst).expect_err("competing replacement");
+        assert!(
+            error
+                .to_string()
+                .contains("competing replacement at destination"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"original source bytes");
+        assert_eq!(fs::read(&dst).unwrap(), b"late competitor");
+        let preserved: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path != &src && path != &dst)
+            .collect();
+        assert!(
+            preserved
+                .iter()
+                .any(|path| fs::read(path).unwrap() == b"original source bytes"),
+            "original version should remain preserved at a private path: {preserved:?}"
+        );
     }
 }

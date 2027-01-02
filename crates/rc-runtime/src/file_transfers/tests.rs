@@ -797,8 +797,10 @@ fn substituted_volume_insufficient_space_and_media_error_pause_safely() {
         "destination_changed"
     );
     assert!(!dest.join("src.bin").exists());
+    let mut record = service.load_record(job.id()).unwrap().unwrap();
     record.destination_identity = destination_identity(&dest);
     record.state = TransferJobState::Paused;
+    record.submitted = false;
     record.reason = None;
     service.save_record(&mut record).unwrap();
     service.resume_job(&auth, job.id(), 1_980_001_203).unwrap();
@@ -2278,48 +2280,31 @@ fn cleanup_distinguishes_missing_source_from_unreadable_source() {
 }
 
 #[test]
-fn priority_is_persisted_ordering_only_without_a_capacity_dispatcher() {
+fn priority_is_a_bounded_dispatcher_not_a_display_order() {
     let (dir, service, auth) = fixture();
-    let low_src = dir.path().join("priority-low.bin");
-    let high_src = dir.path().join("priority-high.bin");
-    write(&low_src, &[b'L'; 200]);
+    service.set_dispatch_limits_for_test(1, 1);
+    let low_src = dir.path().join("src/low.bin");
+    let high_src = dir.path().join("src/high.bin");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    write(&low_src, b"LOW");
     write(&high_src, b"HIGH");
-    let low_dest = dir.path().join("priority-low-dest");
-    let high_dest = dir.path().join("priority-high-dest");
-    fs::create_dir_all(&low_dest).unwrap();
-    fs::create_dir_all(&high_dest).unwrap();
     let mut low_request =
-        TransferRequest::new(TransferKind::Copy, vec![low_src.clone()], low_dest.clone());
+        TransferRequest::new(TransferKind::Copy, vec![low_src.clone()], dest.clone());
     low_request.options.priority = 1;
-    low_request.options.rate_limit_bytes_per_sec = Some(1);
     low_request.options.max_attempts = 1;
     let low = service
         .create_job(&auth, low_request, 1_981_300_000)
         .unwrap();
-    let mut high_request = TransferRequest::new(
-        TransferKind::Copy,
-        vec![high_src.clone()],
-        high_dest.clone(),
-    );
+    let mut high_request =
+        TransferRequest::new(TransferKind::Copy, vec![high_src.clone()], dest.clone());
     high_request.options.priority = 9;
     high_request.options.max_attempts = 1;
     let high = service
         .create_job(&auth, high_request, 1_981_300_001)
         .unwrap();
-    assert_eq!(
-        service.priority_order().unwrap(),
-        vec![high.id(), low.id()],
-        "priority_order is a persisted list ordering"
-    );
+    assert_eq!(service.priority_order().unwrap(), vec![high.id(), low.id()]);
     service.start_job(&auth, low.id(), 1_981_300_002).unwrap();
-    let mut guard = 0;
-    while service.live_progress(low.id()).is_none() && guard < 100 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        guard += 1;
-    }
-    assert!(service.live_progress(low.id()).is_some());
-    // There is no constrained-capacity dispatcher: a second started job runs concurrently and
-    // priority does not preempt or delay the existing worker. This records the display-only gap.
     service.start_job(&auth, high.id(), 1_981_300_003).unwrap();
     let done = wait(&service, &auth, high.id());
     assert_eq!(
@@ -2328,19 +2313,10 @@ fn priority_is_persisted_ordering_only_without_a_capacity_dispatcher() {
         "{:?}",
         done.grouped_exceptions()
     );
-    assert!(
-        service.live_progress(low.id()).is_some(),
-        "low-priority worker still active concurrently; priority does not gate service"
-    );
-    assert_eq!(
-        fs::read(high_dest.join("priority-high.bin")).unwrap(),
-        b"HIGH"
-    );
-    service
-        .request_stop(&auth, low.id(), 1_981_300_004)
-        .unwrap();
-    let stopped = wait(&service, &auth, low.id());
-    assert_eq!(stopped.state(), TransferJobState::Stopped);
+    let low_done = wait(&service, &auth, low.id());
+    assert_eq!(low_done.state(), TransferJobState::Completed);
+    assert_eq!(fs::read(dest.join("high.bin")).unwrap(), b"HIGH");
+    assert_eq!(fs::read(dest.join("low.bin")).unwrap(), b"LOW");
 }
 
 #[test]
@@ -2879,4 +2855,1510 @@ fn same_content_destination_identity_change_keeps_source() {
     assert_ne!(result.state(), TransferJobState::Completed);
     assert_eq!(fs::read(&src).unwrap(), b"identical bytes");
     assert_eq!(fs::read(&target).unwrap(), b"identical bytes");
+}
+
+struct ResetFallbackTest;
+impl Drop for ResetFallbackTest {
+    fn drop(&mut self) {
+        rc_core::ops::set_no_replace_fallback_for_test(None, None);
+    }
+}
+
+#[test]
+fn fallback_claim_source_replacement_preserves_both_and_recovers_after_reopen() {
+    let _guard = hook_test_lock();
+    let (dir, service, auth) = fixture();
+    let src = dir.path().join("fallback-move.txt");
+    let dest = dir.path().join("fallback-move-out");
+    fs::create_dir_all(&dest).unwrap();
+    write(&src, b"source version 1");
+    let mut request = TransferRequest::new(TransferKind::Move, vec![src.clone()], dest.clone());
+    request.options.force_cross_device = true;
+    request.options.max_attempts = 1;
+    let job = service.create_job(&auth, request, 1_981_400_000).unwrap();
+    let id = job.id();
+    let target = dest.join("fallback-move.txt");
+    let hook_src = src.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    let _reset = ResetFallbackTest;
+    rc_core::ops::set_no_replace_fallback_for_test(
+        Some(src.clone()),
+        Some(Arc::new(move |point, from, _to| {
+            if point == rc_core::ops::NoReplaceFallbackPoint::AfterLink
+                && from == hook_src.as_path()
+                && !seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let replacement = hook_src.with_extension("editor-save");
+                fs::write(&replacement, b"source version 2").unwrap();
+                fs::rename(&replacement, &hook_src).unwrap();
+            }
+            Ok(())
+        })),
+    );
+    service.start_job(&auth, id, 1_981_400_001).unwrap();
+    let result = wait(&service, &auth, id);
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_ne!(result.state(), TransferJobState::Completed);
+    assert_eq!(fs::read(&src).unwrap(), b"source version 2");
+    assert_eq!(fs::read(&target).unwrap(), b"source version 1");
+    let claim = result.items[0]
+        .cleanup_claim_path
+        .clone()
+        .expect("fallback claim must remain journaled for recovery");
+    assert_eq!(fs::read(&claim).unwrap(), b"source version 1");
+
+    // Reopen the profile: recovery inspects the journaled claim, keeps the newer source v2 and
+    // the verified destination v1, and removes only the redundant private claim duplicate.
+    let service2 = reopen_service(&dir);
+    let auth2 = auth.clone();
+    service2.reconcile_startup(1_981_400_010).unwrap();
+    assert_eq!(fs::read(&src).unwrap(), b"source version 2");
+    assert_eq!(fs::read(&target).unwrap(), b"source version 1");
+    assert!(!claim.exists(), "matching duplicate claim is cleaned");
+    let recovered = service2.get_job(&auth2, id).unwrap().unwrap();
+    assert_eq!(recovered.items[0].state, TransferItemState::Failed);
+    assert_eq!(
+        recovered.items[0].error_code.as_deref(),
+        Some("source_changed_after_publish")
+    );
+    assert!(recovered.items[0].cleanup_claim_path.is_none());
+    let message = recovered.items[0].error_message.as_deref().unwrap_or("");
+    assert!(message.contains(&src.display().to_string()), "{message}");
+    assert!(message.contains(&target.display().to_string()), "{message}");
+}
+
+mod coreux3_dispatch_tests {
+    use super::*;
+    use std::sync::Condvar;
+    use std::time::{Duration, Instant};
+
+    struct HookGate {
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+
+    impl HookGate {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new((false, false)),
+                cv: Condvar::new(),
+            }
+        }
+
+        fn enter(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 = true;
+            self.cv.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !state.1 {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(100)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+        }
+
+        fn wait_entered(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            while !state.0 {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(50)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+            true
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.1 = true;
+            self.cv.notify_all();
+        }
+    }
+
+    struct TwoPartyGate {
+        state: Mutex<(usize, bool)>,
+        cv: Condvar,
+    }
+
+    impl TwoPartyGate {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new((0, false)),
+                cv: Condvar::new(),
+            }
+        }
+
+        fn enter(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 += 1;
+            if state.0 >= 2 {
+                state.1 = true;
+                self.cv.notify_all();
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !state.1 {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, (deadline - now).min(Duration::from_millis(100)))
+                    .unwrap_or_else(|p| p.into_inner());
+                state = guard;
+            }
+        }
+
+        fn both(&self) -> bool {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).1
+        }
+    }
+
+    struct ResetCoreUx3Hooks;
+
+    impl Drop for ResetCoreUx3Hooks {
+        fn drop(&mut self) {
+            rc_core::ops::set_publication_hook_for_test(None);
+            set_cleanup_hook_for_test(None);
+            set_planning_delay_for_test(None);
+            set_planning_entry_hook_for_test(None);
+            set_planning_commit_hook_for_test(None);
+        }
+    }
+
+    fn pattern(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    fn names(order: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        order.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn publish_recorder(
+        order: &Arc<Mutex<Vec<String>>>,
+        scope: &Path,
+        gate_target: Option<(PathBuf, Arc<HookGate>)>,
+    ) -> rc_core::ops::PublicationHook {
+        let order = order.clone();
+        let scope = scope.to_path_buf();
+        Arc::new(move |point, path| {
+            if point != PublicationPoint::AfterFinalExistenceCheck || !path.starts_with(&scope) {
+                return;
+            }
+            order
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(path.file_name().unwrap().to_string_lossy().into_owned());
+            if let Some((target, gate)) = &gate_target
+                && path == target.as_path()
+            {
+                gate.enter();
+            }
+        })
+    }
+
+    fn create_copy(
+        service: &FileTransferService,
+        auth: &RoutingAuthorization,
+        sources: Vec<PathBuf>,
+        destination: &Path,
+        priority: u8,
+        now: i64,
+    ) -> u64 {
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, sources, destination.to_path_buf());
+        request.options.priority = priority;
+        request.options.max_attempts = 1;
+        service.create_job(auth, request, now).unwrap().id()
+    }
+
+    fn wait_progress_bytes(
+        service: &FileTransferService,
+        auth: &RoutingAuthorization,
+        id: u64,
+        minimum: u64,
+        timeout: Duration,
+    ) -> u64 {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(Some(job)) = service.get_job(auth, id) {
+                if job.bytes_done >= minimum {
+                    return job.bytes_done;
+                }
+                if job.state().is_terminal() {
+                    return job.bytes_done;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for progress of job {id}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn acceptance_one_slot_urgent_publishes_at_boundary_then_original_resumes() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let low1 = src.join("low1.bin");
+        let low2 = src.join("low2.bin");
+        let medium = src.join("medium.txt");
+        let urgent = src.join("urgent.txt");
+        write(&low1, &pattern(4096, 1));
+        write(&low2, &pattern(4096, 2));
+        write(&medium, &pattern(512, 3));
+        write(&urgent, &pattern(256, 4));
+        let low = create_copy(
+            &service,
+            &auth,
+            vec![low1.clone(), low2.clone()],
+            &dest,
+            1,
+            1_982_000_000,
+        );
+        let medium_id = create_copy(
+            &service,
+            &auth,
+            vec![medium.clone()],
+            &dest,
+            5,
+            1_982_000_001,
+        );
+        let urgent_id = create_copy(
+            &service,
+            &auth,
+            vec![urgent.clone()],
+            &dest,
+            9,
+            1_982_000_002,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("low1.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, low, 1_982_000_003).unwrap();
+        assert!(
+            gate.wait_entered(Duration::from_secs(5)),
+            "first file reached publication barrier"
+        );
+        assert!(service.live_progress(low).is_some());
+        service.start_job(&auth, medium_id, 1_982_000_004).unwrap();
+        service.start_job(&auth, urgent_id, 1_982_000_005).unwrap();
+        let urgent_job = service.get_job(&auth, urgent_id).unwrap().unwrap();
+        assert_eq!(urgent_job.state(), TransferJobState::Queued);
+        assert!(
+            urgent_job
+                .queue_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("waiting_bottleneck")),
+            "queue diagnostic: {:?}",
+            urgent_job.queue_reason
+        );
+        let medium_job = service.get_job(&auth, medium_id).unwrap().unwrap();
+        assert_eq!(medium_job.state(), TransferJobState::Queued);
+        gate.release();
+        let medium_done = wait(&service, &auth, medium_id);
+        let urgent_done = wait(&service, &auth, urgent_id);
+        let low_done = wait(&service, &auth, low);
+        assert_eq!(
+            medium_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            medium_done.grouped_exceptions()
+        );
+        assert_eq!(
+            urgent_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            urgent_done.grouped_exceptions()
+        );
+        assert_eq!(
+            low_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            low_done.grouped_exceptions()
+        );
+        let observed = names(&order);
+        assert_eq!(
+            observed,
+            vec!["low1.bin", "urgent.txt", "medium.txt", "low2.bin"],
+            "urgent document must publish at the next file boundary; original resumes without rewriting low1"
+        );
+        assert_eq!(
+            observed.iter().filter(|name| *name == "low1.bin").count(),
+            1
+        );
+        assert_eq!(fs::read(dest.join("low1.bin")).unwrap(), pattern(4096, 1));
+        assert_eq!(fs::read(dest.join("low2.bin")).unwrap(), pattern(4096, 2));
+        assert_eq!(fs::read(dest.join("medium.txt")).unwrap(), pattern(512, 3));
+        assert_eq!(fs::read(dest.join("urgent.txt")).unwrap(), pattern(256, 4));
+        assert_eq!(low_done.succeeded_items, 2);
+        assert_no_temp_files(&dest);
+    }
+
+    #[test]
+    fn equal_priority_order_and_reprioritization_while_queued() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        for name in ["block.bin", "a.bin", "b.bin", "c.bin"] {
+            write(&src.join(name), &pattern(128, name.len() as u8));
+        }
+        let blocker = create_copy(
+            &service,
+            &auth,
+            vec![src.join("block.bin")],
+            &dest,
+            9,
+            1_982_100_000,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("block.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, blocker, 1_982_100_001).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        let a = create_copy(
+            &service,
+            &auth,
+            vec![src.join("a.bin")],
+            &dest,
+            5,
+            1_982_100_002,
+        );
+        let b = create_copy(
+            &service,
+            &auth,
+            vec![src.join("b.bin")],
+            &dest,
+            5,
+            1_982_100_003,
+        );
+        let c = create_copy(
+            &service,
+            &auth,
+            vec![src.join("c.bin")],
+            &dest,
+            1,
+            1_982_100_004,
+        );
+        service.start_job(&auth, a, 1_982_100_005).unwrap();
+        service.start_job(&auth, b, 1_982_100_006).unwrap();
+        service.start_job(&auth, c, 1_982_100_007).unwrap();
+        service.set_priority(&auth, c, 9, 1_982_100_008).unwrap();
+        let record = service.load_record(c).unwrap().unwrap();
+        assert_eq!(record.options.priority, 9);
+        assert_eq!(
+            record.effective.priority, None,
+            "not applied before a boundary"
+        );
+        gate.release();
+        for id in [blocker, a, b, c] {
+            let done = wait(&service, &auth, id);
+            assert_eq!(
+                done.state(),
+                TransferJobState::Completed,
+                "job {id}: {:?} reason {:?}",
+                done.grouped_exceptions(),
+                done.record.reason
+            );
+        }
+        assert_eq!(names(&order), vec!["block.bin", "c.bin", "a.bin", "b.bin"]);
+    }
+
+    fn configure_keys(service: &FileTransferService, id: u64, keys: Vec<String>) {
+        let mut record = service.load_record(id).unwrap().unwrap();
+        record.bottleneck_keys = keys;
+        service.save_record(&mut record).unwrap();
+    }
+
+    #[test]
+    fn two_independent_resource_keys_run_concurrently_and_bounded() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(2, 1);
+        let src = dir.path().join("src");
+        let dest_a = dir.path().join("dest-a");
+        let dest_b = dir.path().join("dest-b");
+        fs::create_dir_all(&dest_a).unwrap();
+        fs::create_dir_all(&dest_b).unwrap();
+        write(&src.join("a.bin"), &pattern(2048, 7));
+        write(&src.join("b.bin"), &pattern(2048, 8));
+        let a = create_copy(
+            &service,
+            &auth,
+            vec![src.join("a.bin")],
+            &dest_a,
+            5,
+            1_982_200_000,
+        );
+        let b = create_copy(
+            &service,
+            &auth,
+            vec![src.join("b.bin")],
+            &dest_b,
+            5,
+            1_982_200_001,
+        );
+        configure_keys(&service, a, vec!["sim:device-a".into()]);
+        configure_keys(&service, b, vec!["sim:device-b".into()]);
+        let gate = Arc::new(TwoPartyGate::new());
+        let max_running = Arc::new(Mutex::new(0usize));
+        let target_a = dest_a.join("a.bin");
+        let target_b = dest_b.join("b.bin");
+        let service_for_hook = service.clone();
+        let gate_hook = gate.clone();
+        let max_hook = max_running.clone();
+        rc_core::ops::set_publication_hook_for_test(Some(Arc::new(move |point, path| {
+            if point == PublicationPoint::AfterFinalExistenceCheck
+                && (path == target_a.as_path() || path == target_b.as_path())
+            {
+                let running = service_for_hook
+                    .inner
+                    .dispatch
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .running
+                    .len();
+                let mut max = max_hook.lock().unwrap_or_else(|p| p.into_inner());
+                *max = (*max).max(running);
+                drop(max);
+                gate_hook.enter();
+            }
+        })));
+        service.start_job(&auth, a, 1_982_200_002).unwrap();
+        service.start_job(&auth, b, 1_982_200_003).unwrap();
+        let a_done = wait(&service, &auth, a);
+        let b_done = wait(&service, &auth, b);
+        assert!(
+            gate.both(),
+            "both independent destinations reached publication concurrently"
+        );
+        assert_eq!(
+            *max_running.lock().unwrap(),
+            2,
+            "bounded global concurrency of two slots"
+        );
+        assert_eq!(
+            a_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            a_done.grouped_exceptions()
+        );
+        assert_eq!(
+            b_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            b_done.grouped_exceptions()
+        );
+        assert_eq!(fs::read(dest_a.join("a.bin")).unwrap(), pattern(2048, 7));
+        assert_eq!(fs::read(dest_b.join("b.bin")).unwrap(), pattern(2048, 8));
+    }
+
+    #[test]
+    fn paused_disconnected_job_releases_slot_and_never_auto_restarts_until_user_resumes() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("p1.bin"), &pattern(512, 11));
+        write(&src.join("p2.bin"), &pattern(512, 12));
+        write(&src.join("q.bin"), &pattern(512, 13));
+        let mut p_request = TransferRequest::new(
+            TransferKind::Copy,
+            vec![src.join("p1.bin"), src.join("p2.bin")],
+            dest.clone(),
+        );
+        p_request.options.priority = 5;
+        p_request.options.max_attempts = 1;
+        p_request.options.fault = Some(TransferFault::DestinationLost);
+        let p = service
+            .create_job(&auth, p_request, 1_982_300_000)
+            .unwrap()
+            .id();
+        configure_keys(&service, p, vec!["sim:device-p".into()]);
+        let q = create_copy(
+            &service,
+            &auth,
+            vec![src.join("q.bin")],
+            &dest,
+            5,
+            1_982_300_001,
+        );
+        configure_keys(&service, q, vec!["sim:device-q".into()]);
+        service.start_job(&auth, p, 1_982_300_002).unwrap();
+        let paused = wait(&service, &auth, p);
+        assert_eq!(paused.state(), TransferJobState::Paused);
+        assert_eq!(paused.record.reason.as_deref(), Some("destination_lost"));
+        service.start_job(&auth, q, 1_982_300_003).unwrap();
+        let q_done = wait(&service, &auth, q);
+        assert_eq!(q_done.state(), TransferJobState::Completed);
+        assert_eq!(fs::read(dest.join("q.bin")).unwrap(), pattern(512, 13));
+        std::thread::sleep(Duration::from_millis(60));
+        let still_paused = service.get_job(&auth, p).unwrap().unwrap();
+        assert_eq!(
+            still_paused.state(),
+            TransferJobState::Paused,
+            "paused work must not auto-restart"
+        );
+        let mut record = service.load_record(p).unwrap().unwrap();
+        record.options.fault = None;
+        service.save_record(&mut record).unwrap();
+        service.resume_job(&auth, p, 1_982_300_004).unwrap();
+        let p_done = wait(&service, &auth, p);
+        assert_eq!(
+            p_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            p_done.grouped_exceptions()
+        );
+        assert_eq!(fs::read(dest.join("p1.bin")).unwrap(), pattern(512, 11));
+        assert_eq!(fs::read(dest.join("p2.bin")).unwrap(), pattern(512, 12));
+    }
+
+    #[test]
+    fn user_paused_job_releases_capacity_and_resumes_once_without_recopy() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("r1.bin"), &pattern(1024, 21));
+        write(&src.join("r2.bin"), &pattern(1024, 22));
+        write(&src.join("s.bin"), &pattern(512, 23));
+        let r = create_copy(
+            &service,
+            &auth,
+            vec![src.join("r1.bin"), src.join("r2.bin")],
+            &dest,
+            5,
+            1_982_310_000,
+        );
+        let s = create_copy(
+            &service,
+            &auth,
+            vec![src.join("s.bin")],
+            &dest,
+            5,
+            1_982_310_001,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("r1.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, r, 1_982_310_002).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        service.pause_job(&auth, r, 1_982_310_003).unwrap();
+        gate.release();
+        let paused = wait(&service, &auth, r);
+        assert_eq!(paused.state(), TransferJobState::Paused);
+        assert!(
+            dest.join("r1.bin").exists(),
+            "current file finishes publication before pause"
+        );
+        assert!(
+            !dest.join("r2.bin").exists(),
+            "next file must not start while paused"
+        );
+        service.start_job(&auth, s, 1_982_310_004).unwrap();
+        let s_done = wait(&service, &auth, s);
+        assert_eq!(s_done.state(), TransferJobState::Completed);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            service.get_job(&auth, r).unwrap().unwrap().state(),
+            TransferJobState::Paused
+        );
+        service.resume_job(&auth, r, 1_982_310_005).unwrap();
+        let resumed = wait(&service, &auth, r);
+        assert_eq!(
+            resumed.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            resumed.grouped_exceptions()
+        );
+        assert_eq!(resumed.succeeded_items, 2);
+        let observed = names(&order);
+        assert_eq!(
+            observed.iter().filter(|name| *name == "r1.bin").count(),
+            1,
+            "{observed:?}"
+        );
+        assert_eq!(
+            observed.iter().filter(|name| *name == "r2.bin").count(),
+            1,
+            "{observed:?}"
+        );
+        assert_eq!(fs::read(dest.join("r1.bin")).unwrap(), pattern(1024, 21));
+        assert_eq!(fs::read(dest.join("r2.bin")).unwrap(), pattern(1024, 22));
+    }
+
+    #[test]
+    fn fairness_bounds_starvation_under_continuous_urgent_arrivals() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("lowfair.bin"), &pattern(128, 31));
+        write(&src.join("blockfair.bin"), &pattern(128, 32));
+        let low = create_copy(
+            &service,
+            &auth,
+            vec![src.join("lowfair.bin")],
+            &dest,
+            0,
+            1_982_400_000,
+        );
+        let blocker = create_copy(
+            &service,
+            &auth,
+            vec![src.join("blockfair.bin")],
+            &dest,
+            9,
+            1_982_400_001,
+        );
+        let mut urgent = Vec::new();
+        for index in 0..30 {
+            let name = format!("urgent-{index:02}.bin");
+            write(&src.join(&name), &pattern(128, index as u8 + 40));
+            urgent.push(create_copy(
+                &service,
+                &auth,
+                vec![src.join(&name)],
+                &dest,
+                9,
+                1_982_400_100 + index,
+            ));
+        }
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("blockfair.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, blocker, 1_982_500_000).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        service.start_job(&auth, low, 1_982_500_001).unwrap();
+        for (index, id) in urgent.iter().enumerate() {
+            service
+                .start_job(&auth, *id, 1_982_500_100 + index as i64)
+                .unwrap();
+        }
+        gate.release();
+        let low_done = wait(&service, &auth, low);
+        assert_eq!(
+            low_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            low_done.grouped_exceptions()
+        );
+        for id in urgent.iter().chain(std::iter::once(&blocker)) {
+            let done = wait(&service, &auth, *id);
+            assert_eq!(
+                done.state(),
+                TransferJobState::Completed,
+                "{:?}",
+                done.grouped_exceptions()
+            );
+        }
+        let observed = names(&order);
+        assert_eq!(observed.len(), 32, "{observed:?}");
+        assert_eq!(observed[0], "blockfair.bin");
+        let low_index = observed
+            .iter()
+            .position(|name| name == "lowfair.bin")
+            .expect("low job completed");
+        assert_eq!(
+            low_index, 18,
+            "after 18 higher-priority dispatches (17 published, one yielded at its boundary) priority 0 reaches effective 9 and the older low job wins the tie: {observed:?}"
+        );
+        assert!(
+            low_index <= 19,
+            "fairness bound: at most 18 higher-priority dispatches"
+        );
+        assert!(
+            observed[1..low_index]
+                .iter()
+                .all(|name| name.starts_with("urgent-"))
+        );
+        assert!(
+            observed[low_index + 1..]
+                .iter()
+                .all(|name| name.starts_with("urgent-"))
+        );
+    }
+
+    #[test]
+    fn live_rate_limit_lowering_raising_removal_pacing_and_restart_persistence() {
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        // Lowering: start faster, then lower live and observe the remaining bytes slow down.
+        let lower_src = src.join("lower.bin");
+        write(&lower_src, &pattern(256 * 1024, 51));
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, vec![lower_src.clone()], dest.clone());
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 32 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(1024 * 1024);
+        let lower = service
+            .create_job(&auth, request, 1_982_600_000)
+            .unwrap()
+            .id();
+        service.start_job(&auth, lower, 1_982_600_001).unwrap();
+        wait_progress_bytes(&service, &auth, lower, 32 * 1024, Duration::from_secs(5));
+        let started = Instant::now();
+        service
+            .set_rate_limit(&auth, lower, Some(128 * 1024), 1_982_600_002)
+            .unwrap();
+        let live = service.load_record(lower).unwrap().unwrap();
+        assert_eq!(live.options.rate_limit_bytes_per_sec, Some(128 * 1024));
+        assert_eq!(
+            live.effective.rate_limit(),
+            Some(Some(128 * 1024)),
+            "live effective setting follows edit"
+        );
+        let lowered = wait(&service, &auth, lower);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            lowered.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            lowered.grouped_exceptions()
+        );
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "lowering must throttle live pacing: {elapsed:?}"
+        );
+        assert_eq!(
+            fs::read(dest.join("lower.bin")).unwrap(),
+            pattern(256 * 1024, 51)
+        );
+        // Persisted requested and effective settings survive reopening the profile.
+        let reopened = reopen_service(&dir);
+        let persisted = reopened.load_record(lower).unwrap().unwrap();
+        assert_eq!(persisted.options.rate_limit_bytes_per_sec, Some(128 * 1024));
+        assert_eq!(persisted.effective.rate_limit(), Some(Some(128 * 1024)));
+        // Raising: start slow, then raise live; the rest must finish much sooner than old limit.
+        let raise_src = src.join("raise.bin");
+        write(&raise_src, &pattern(512 * 1024, 52));
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, vec![raise_src.clone()], dest.clone());
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(128 * 1024);
+        let raise = service
+            .create_job(&auth, request, 1_982_600_010)
+            .unwrap()
+            .id();
+        service.start_job(&auth, raise, 1_982_600_011).unwrap();
+        wait_progress_bytes(&service, &auth, raise, 16 * 1024, Duration::from_secs(5));
+        let started = Instant::now();
+        service
+            .set_rate_limit(&auth, raise, Some(8 * 1024 * 1024), 1_982_600_012)
+            .unwrap();
+        let raised = wait(&service, &auth, raise);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            raised.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            raised.grouped_exceptions()
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "raising must release pacing promptly: {elapsed:?}"
+        );
+        assert_eq!(
+            fs::read(dest.join("raise.bin")).unwrap(),
+            pattern(512 * 1024, 52)
+        );
+        // Removing: start throttled, then remove the limit; remainder finishes promptly.
+        let remove_src = src.join("remove.bin");
+        write(&remove_src, &pattern(512 * 1024, 53));
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, vec![remove_src.clone()], dest.clone());
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(128 * 1024);
+        let remove = service
+            .create_job(&auth, request, 1_982_600_020)
+            .unwrap()
+            .id();
+        service.start_job(&auth, remove, 1_982_600_021).unwrap();
+        wait_progress_bytes(&service, &auth, remove, 16 * 1024, Duration::from_secs(5));
+        let started = Instant::now();
+        service
+            .set_rate_limit(&auth, remove, None, 1_982_600_022)
+            .unwrap();
+        let removed = wait(&service, &auth, remove);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            removed.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            removed.grouped_exceptions()
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "removing limit must release pacing promptly: {elapsed:?}"
+        );
+        let record = service.load_record(remove).unwrap().unwrap();
+        assert_eq!(record.options.rate_limit_bytes_per_sec, None);
+        assert_eq!(record.effective.rate_limit(), Some(None));
+        // Many small files under a throttle: removing the limit mid-job speeds the rest.
+        let small_dest = dir.path().join("small-dest");
+        fs::create_dir_all(&small_dest).unwrap();
+        let mut small_sources = Vec::new();
+        for index in 0..100 {
+            let path = src.join(format!("small-{index:03}.bin"));
+            write(&path, &pattern(4096, index as u8));
+            small_sources.push(path);
+        }
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, small_sources, small_dest.clone());
+        request.options.max_attempts = 1;
+        request.options.rate_limit_bytes_per_sec = Some(32 * 1024);
+        let small = service
+            .create_job(&auth, request, 1_982_600_030)
+            .unwrap()
+            .id();
+        service.start_job(&auth, small, 1_982_600_031).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let count = fs::read_dir(&small_dest)
+                .unwrap()
+                .filter_map(Result::ok)
+                .count();
+            if count >= 5 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "small files should start publishing under throttle"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        service
+            .set_rate_limit(&auth, small, None, 1_982_600_032)
+            .unwrap();
+        let small_done = wait(&service, &auth, small);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            small_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            small_done.grouped_exceptions()
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "removing throttle should finish remaining small files promptly: {elapsed:?}"
+        );
+        assert_eq!(
+            fs::read_dir(&small_dest)
+                .unwrap()
+                .filter_map(Result::ok)
+                .count(),
+            100
+        );
+    }
+
+    #[test]
+    fn pause_and_stop_stay_responsive_during_throttled_transfer() {
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        let stop_dest = dir.path().join("stop-dest");
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(&stop_dest).unwrap();
+        let pause_src = src.join("pause.bin");
+        write(&pause_src, &pattern(1024 * 1024, 61));
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, vec![pause_src.clone()], dest.clone());
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(64 * 1024);
+        let pause_id = service
+            .create_job(&auth, request, 1_982_700_000)
+            .unwrap()
+            .id();
+        service.start_job(&auth, pause_id, 1_982_700_001).unwrap();
+        wait_progress_bytes(&service, &auth, pause_id, 16 * 1024, Duration::from_secs(6));
+        let started = Instant::now();
+        service.pause_job(&auth, pause_id, 1_982_700_002).unwrap();
+        let paused = wait(&service, &auth, pause_id);
+        let elapsed = started.elapsed();
+        assert_eq!(paused.state(), TransferJobState::Paused);
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "pause bound: {elapsed:?}"
+        );
+        assert!(
+            !dest.join("pause.bin").exists(),
+            "paused before publication"
+        );
+        service
+            .set_rate_limit(&auth, pause_id, None, 1_982_700_003)
+            .unwrap();
+        service.resume_job(&auth, pause_id, 1_982_700_004).unwrap();
+        let resumed = wait(&service, &auth, pause_id);
+        assert_eq!(
+            resumed.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            resumed.grouped_exceptions()
+        );
+        assert_eq!(
+            fs::read(dest.join("pause.bin")).unwrap(),
+            pattern(1024 * 1024, 61)
+        );
+        let stop_src = src.join("stop.bin");
+        write(&stop_src, &pattern(1024 * 1024, 62));
+        let mut request = TransferRequest::new(
+            TransferKind::Copy,
+            vec![stop_src.clone()],
+            stop_dest.clone(),
+        );
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(64 * 1024);
+        let stop_id = service
+            .create_job(&auth, request, 1_982_700_010)
+            .unwrap()
+            .id();
+        service.start_job(&auth, stop_id, 1_982_700_011).unwrap();
+        wait_progress_bytes(&service, &auth, stop_id, 16 * 1024, Duration::from_secs(6));
+        let started = Instant::now();
+        service.request_stop(&auth, stop_id, 1_982_700_012).unwrap();
+        let stopped = wait(&service, &auth, stop_id);
+        let elapsed = started.elapsed();
+        assert_eq!(stopped.state(), TransferJobState::Stopped);
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "stop bound: {elapsed:?}"
+        );
+        assert!(!stop_dest.join("stop.bin").exists());
+        assert_no_temp_files(&stop_dest);
+    }
+
+    #[test]
+    fn planning_cancellation_between_entries_and_during_slow_enumeration_creates_no_job() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        let source_dir = dir.path().join("many");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        for index in 0..200 {
+            write(&source_dir.join(format!("file-{index:03}.txt")), b"x");
+        }
+        let request =
+            TransferRequest::new(TransferKind::Copy, vec![source_dir.clone()], dest.clone());
+        let cancel = CancelToken::new();
+        let cancel_for_hook = cancel.clone();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_hook = seen.clone();
+        set_planning_entry_hook_for_test(Some(Arc::new(move |_dir| {
+            if seen_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 4 {
+                cancel_for_hook.cancel();
+            }
+        })));
+        let error = service
+            .create_job_cancellable(&auth, request, 1_982_800_000, &cancel)
+            .unwrap_err();
+        assert_eq!(error.code(), "transfer_cancelled");
+        assert!(seen.load(std::sync::atomic::Ordering::SeqCst) >= 5);
+        assert!(
+            service.list_jobs(&auth).unwrap().is_empty(),
+            "cancelled planning must not persist a job"
+        );
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        set_planning_entry_hook_for_test(None);
+        // Slow OS enumeration/delay: cancellation returns promptly without waiting the delay.
+        let slow_source = dir.path().join("slow-single.bin");
+        write(&slow_source, b"slow");
+        set_planning_delay_for_test(Some((dir.path().to_path_buf(), Duration::from_millis(900))));
+        let cancel = CancelToken::new();
+        let cancel_thread = cancel.clone();
+        let service_thread = service.clone();
+        let auth_thread = auth.clone();
+        let now = 1_982_800_001;
+        let dest_thread = dest.clone();
+        let handle = std::thread::spawn(move || {
+            let request = TransferRequest::new(TransferKind::Copy, vec![slow_source], dest_thread);
+            service_thread.create_job_cancellable(&auth_thread, request, now, &cancel_thread)
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        let started = Instant::now();
+        cancel.cancel();
+        let result = handle.join().unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(result.unwrap_err().code(), "transfer_cancelled");
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "cancel during slow planning: {elapsed:?}"
+        );
+        assert!(service.list_jobs(&auth).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn wait_for_job_timeout_reports_capacity_pressure_without_stopping_or_duplicating() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("block.bin"), &pattern(512, 71));
+        write(&src.join("waiting.bin"), &pattern(512, 72));
+        let blocker = create_copy(
+            &service,
+            &auth,
+            vec![src.join("block.bin")],
+            &dest,
+            9,
+            1_982_900_000,
+        );
+        let waiting = create_copy(
+            &service,
+            &auth,
+            vec![src.join("waiting.bin")],
+            &dest,
+            1,
+            1_982_900_001,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("block.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, blocker, 1_982_900_002).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        service.start_job(&auth, waiting, 1_982_900_003).unwrap();
+        let outcome = service
+            .wait_for_job_timeout(waiting, Duration::from_millis(80))
+            .unwrap();
+        match outcome {
+            TransferWaitOutcome::TimedOut { job, still_active } => {
+                assert!(still_active);
+                assert_eq!(job.state(), TransferJobState::Queued);
+                assert!(job.record.submitted);
+            }
+            other => panic!("expected timeout under capacity pressure, got {other:?}"),
+        }
+        assert_eq!(
+            service.list_jobs(&auth).unwrap().len(),
+            2,
+            "timeout never duplicates jobs"
+        );
+        gate.release();
+        assert_eq!(
+            wait(&service, &auth, blocker).state(),
+            TransferJobState::Completed
+        );
+        assert_eq!(
+            wait(&service, &auth, waiting).state(),
+            TransferJobState::Completed
+        );
+        let observed = names(&order);
+        assert_eq!(
+            observed.iter().filter(|name| *name == "block.bin").count(),
+            1
+        );
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|name| *name == "waiting.bin")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn reopen_during_active_work_does_not_steal_live_executor_and_simulated_interruption_recovers()
+    {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        write(&src.join("active1.bin"), &pattern(512, 81));
+        write(&src.join("active2.bin"), &pattern(512, 82));
+        let active = create_copy(
+            &service,
+            &auth,
+            vec![src.join("active1.bin"), src.join("active2.bin")],
+            &dest,
+            5,
+            1_983_000_000,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("active1.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, active, 1_983_000_001).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        let second = reopen_service(&dir);
+        let recovered = second.reconcile_startup(1_983_000_002).unwrap();
+        assert!(
+            recovered.is_empty(),
+            "live worker in another instance must not be treated as crash"
+        );
+        let observed = second.get_job(&auth, active).unwrap().unwrap();
+        assert_eq!(observed.state(), TransferJobState::Running);
+        let lease = observed.record.executor.as_ref().expect("executor lease");
+        assert_eq!(lease.instance_id, service.inner.instance_id);
+        gate.release();
+        let done = wait(&service, &auth, active);
+        assert_eq!(
+            done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            done.grouped_exceptions()
+        );
+        assert_eq!(
+            second.get_job(&auth, active).unwrap().unwrap().state(),
+            TransferJobState::Completed
+        );
+        assert_eq!(
+            fs::read(dest.join("active1.bin")).unwrap(),
+            pattern(512, 81)
+        );
+        assert_eq!(
+            fs::read(dest.join("active2.bin")).unwrap(),
+            pattern(512, 82)
+        );
+        // Simulated interruption while active: reopen reconciles to Paused(interrupted), resume once.
+        let crash_sources: Vec<PathBuf> = (0..4)
+            .map(|index| {
+                let path = src.join(format!("crash-{index}.bin"));
+                write(&path, &pattern(128 * 1024, 90 + index as u8));
+                path
+            })
+            .collect();
+        let mut request = TransferRequest::new(TransferKind::Copy, crash_sources, dest.clone());
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        request.options.rate_limit_bytes_per_sec = Some(256 * 1024);
+        let crash_job = service
+            .create_job(&auth, request, 1_983_000_010)
+            .unwrap()
+            .id();
+        service.start_job(&auth, crash_job, 1_983_000_011).unwrap();
+        wait_progress_bytes(
+            &service,
+            &auth,
+            crash_job,
+            16 * 1024,
+            Duration::from_secs(5),
+        );
+        service.simulate_crash_for_test();
+        let third = reopen_service(&dir);
+        let recovered = third.reconcile_startup(1_983_000_020).unwrap();
+        assert!(recovered.iter().any(|job| job.id() == crash_job));
+        let paused = third.get_job(&auth, crash_job).unwrap().unwrap();
+        assert_eq!(paused.state(), TransferJobState::Paused);
+        assert_eq!(paused.record.reason.as_deref(), Some("interrupted"));
+        for index in 0..4 {
+            assert!(!dest.join(format!("crash-{index}.bin")).exists());
+        }
+        third.resume_job(&auth, crash_job, 1_983_000_021).unwrap();
+        let resumed = wait(&third, &auth, crash_job);
+        assert_eq!(
+            resumed.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            resumed.grouped_exceptions()
+        );
+        for index in 0..4 {
+            assert_eq!(
+                fs::read(dest.join(format!("crash-{index}.bin"))).unwrap(),
+                pattern(128 * 1024, 90 + index as u8)
+            );
+        }
+        assert_no_temp_files(&dest);
+    }
+
+    #[test]
+    fn planned_job_never_auto_starts_and_stop_while_queued_prevents_copy_after_capacity_frees() {
+        let _guard = hook_test_lock();
+        let _reset = ResetCoreUx3Hooks;
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        for name in ["block.bin", "planned.bin", "queued.bin"] {
+            write(&src.join(name), &pattern(256, name.len() as u8));
+        }
+        let planned = create_copy(
+            &service,
+            &auth,
+            vec![src.join("planned.bin")],
+            &dest,
+            9,
+            1_982_950_000,
+        );
+        let blocker = create_copy(
+            &service,
+            &auth,
+            vec![src.join("block.bin")],
+            &dest,
+            9,
+            1_982_950_001,
+        );
+        let queued = create_copy(
+            &service,
+            &auth,
+            vec![src.join("queued.bin")],
+            &dest,
+            9,
+            1_982_950_002,
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(HookGate::new());
+        let gate_target = dest.join("block.bin");
+        rc_core::ops::set_publication_hook_for_test(Some(publish_recorder(
+            &order,
+            &dest,
+            Some((gate_target.clone(), gate.clone())),
+        )));
+        service.start_job(&auth, blocker, 1_982_950_003).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(5)));
+        let submitted = service.start_job(&auth, queued, 1_982_950_004).unwrap();
+        assert_eq!(submitted.state(), TransferJobState::Queued);
+        assert!(submitted.record.submitted);
+        service.request_stop(&auth, queued, 1_982_950_005).unwrap();
+        assert_eq!(
+            service.get_job(&auth, queued).unwrap().unwrap().state(),
+            TransferJobState::Stopped
+        );
+        gate.release();
+        assert_eq!(
+            wait(&service, &auth, blocker).state(),
+            TransferJobState::Completed
+        );
+        std::thread::sleep(Duration::from_millis(80));
+        let planned_now = service.get_job(&auth, planned).unwrap().unwrap();
+        assert_eq!(planned_now.state(), TransferJobState::Queued);
+        assert!(
+            !planned_now.record.submitted,
+            "planned preview must never start from free capacity"
+        );
+        assert!(!dest.join("planned.bin").exists());
+        let queued_now = service.get_job(&auth, queued).unwrap().unwrap();
+        assert_eq!(queued_now.state(), TransferJobState::Stopped);
+        assert!(!dest.join("queued.bin").exists());
+        assert_eq!(names(&order), vec!["block.bin"]);
+        // Explicit submission still works afterwards exactly once.
+        service.start_job(&auth, planned, 1_982_950_006).unwrap();
+        let planned_done = wait(&service, &auth, planned);
+        assert_eq!(
+            planned_done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            planned_done.grouped_exceptions()
+        );
+        assert_eq!(
+            fs::read(dest.join("planned.bin")).unwrap(),
+            pattern(256, "planned.bin".len() as u8)
+        );
+        assert_eq!(names(&order), vec!["block.bin", "planned.bin"]);
+    }
+
+    #[test]
+    #[ignore = "manual disposable benchmark: same-volume dispatch throughput"]
+    fn benchmark_dispatch_same_volume_disposable() {
+        for (label, global, resource) in [
+            ("default_bounded", 2usize, 1usize),
+            ("legacy_unbounded_equiv", 64usize, 64usize),
+        ] {
+            let (dir, service, auth) = fixture();
+            service.set_dispatch_limits_for_test(global, resource);
+            let src = dir.path().join("src");
+            let dest = dir.path().join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            for index in 0..2 {
+                write(
+                    &src.join(format!("job-{index}.bin")),
+                    &vec![index as u8; 32 * 1024 * 1024],
+                );
+            }
+            let a = create_copy(
+                &service,
+                &auth,
+                vec![src.join("job-0.bin")],
+                &dest,
+                5,
+                1_990_100_000,
+            );
+            let b = create_copy(
+                &service,
+                &auth,
+                vec![src.join("job-1.bin")],
+                &dest,
+                5,
+                1_990_100_001,
+            );
+            let started = Instant::now();
+            service.start_job(&auth, a, 1_990_100_002).unwrap();
+            service.start_job(&auth, b, 1_990_100_003).unwrap();
+            assert_eq!(
+                wait(&service, &auth, a).state(),
+                TransferJobState::Completed
+            );
+            assert_eq!(
+                wait(&service, &auth, b).state(),
+                TransferJobState::Completed
+            );
+            let elapsed = started.elapsed().as_secs_f64();
+            eprintln!(
+                "BENCH dispatch_same_volume label={label} two_32MiB_jobs={:.3}s={:.1}MiB/s global={global} resource={resource}",
+                elapsed,
+                64.0 / elapsed
+            );
+        }
+    }
+
+    #[test]
+    fn stale_saves_are_rejected_and_live_edits_are_not_lost_or_resurrect_completed_work() {
+        let (dir, service, auth) = fixture();
+        service.set_dispatch_limits_for_test(1, 1);
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let mut sources = Vec::new();
+        for index in 0..3 {
+            let path = src.join(format!("edit-{index}.bin"));
+            write(&path, &pattern(64 * 1024, 100 + index as u8));
+            sources.push(path);
+        }
+        let mut request = TransferRequest::new(TransferKind::Copy, sources, dest.clone());
+        request.options.priority = 1;
+        request.options.rate_limit_bytes_per_sec = Some(512 * 1024);
+        request.options.max_attempts = 1;
+        request.options.buffer_size = 16 * 1024;
+        let id = service
+            .create_job(&auth, request, 1_982_980_000)
+            .unwrap()
+            .id();
+        service.start_job(&auth, id, 1_982_980_001).unwrap();
+        wait_progress_bytes(&service, &auth, id, 16 * 1024, Duration::from_secs(5));
+        let stale = service.load_record(id).unwrap().unwrap();
+        assert!(matches!(
+            stale.state,
+            TransferJobState::Running | TransferJobState::Queued
+        ));
+        // Interleave control edits while the worker is active.
+        service.set_priority(&auth, id, 9, 1_982_980_002).unwrap();
+        service
+            .set_rate_limit(&auth, id, Some(1024 * 1024), 1_982_980_003)
+            .unwrap();
+        // A stale save loaded before the live edits must not regress revision or overwrite them.
+        let mut stale_attempt = stale.clone();
+        stale_attempt.options.priority = 0;
+        stale_attempt.options.rate_limit_bytes_per_sec = None;
+        stale_attempt.state = TransferJobState::Queued;
+        let error = service.save_record(&mut stale_attempt).unwrap_err();
+        assert_eq!(error.code(), "transfer_revision_conflict");
+        let current = service.load_record(id).unwrap().unwrap();
+        assert!(current.revision > stale.revision);
+        assert_eq!(current.options.priority, 9);
+        assert_eq!(current.options.rate_limit_bytes_per_sec, Some(1024 * 1024));
+        assert_eq!(
+            current.state, stale.state,
+            "lost update must not change live state"
+        );
+        let done = wait(&service, &auth, id);
+        assert_eq!(
+            done.state(),
+            TransferJobState::Completed,
+            "{:?}",
+            done.grouped_exceptions()
+        );
+        assert_eq!(done.record.options.priority, 9);
+        assert_eq!(
+            done.record.options.rate_limit_bytes_per_sec,
+            Some(1024 * 1024)
+        );
+        assert_eq!(done.record.effective.priority, Some(9));
+        assert_eq!(done.record.effective.rate_limit(), Some(Some(1024 * 1024)));
+        let completed_revision = done.record.revision;
+        // A stale copy of the completed record cannot resurrect the job as queued/running.
+        let mut resurrection = done.record.clone();
+        resurrection.revision = completed_revision.saturating_sub(1);
+        resurrection.state = TransferJobState::Queued;
+        resurrection.submitted = true;
+        let error = service.save_record(&mut resurrection).unwrap_err();
+        assert_eq!(error.code(), "transfer_revision_conflict");
+        let after = service.get_job(&auth, id).unwrap().unwrap();
+        assert_eq!(after.state(), TransferJobState::Completed);
+        assert_eq!(after.record.revision, completed_revision);
+        let jobs = service.list_jobs(&auth).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].record.state, TransferJobState::Completed);
+    }
 }

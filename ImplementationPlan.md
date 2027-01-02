@@ -17203,6 +17203,28 @@ so the UI and cancellation remain usable. AI remains optional. Remaining CORE.UX
 new adapters, broad parity, performance tuning, AI diagnostics and WOPS.1–5 stay separate; CORE.UX
 is not complete.
 
+#### 2027-01-02 — CORE.UX.3 real transfer priority and responsive controls (implemented)
+
+Focused slice per [Docs/COREUX3-PriorityAndResponsiveControls-2027-01-02.md](Docs/COREUX3-PriorityAndResponsiveControls-2027-01-02.md)
+after PR #113 / `181efeba`: first separate commit hardens the hard-link no-replace fallback with
+identity-bound private same-directory claims and preserves concurrent source/destination
+replacements (native Linux/Windows no-replace operations unchanged, deterministic fallback
+barriers and profile-reopen recovery regression); bounded in-process dispatcher in
+`FileTransferService` (2 global workers, 1 per known volume bottleneck, conservative shared key
+for unknown topology, deterministic priority/creation/id tie-break and bounded aging fairness
+with a documented 18-higher-priority-dispatch bound), safe file-boundary priority yields with
+resume without duplicate writes, queue-reason and large-file boundary notices, separation of
+planned/unsubmitted work from explicit submission, slot release for paused/retry/unavailable jobs
+and live-instance executor lease protection during startup reconciliation; optimistic
+`save_record` revision CAS preventing lost updates/revision regression/completed resurrection;
+requested vs effective settings; live `RateLimitControl` pacing within one pacer wake/chunk;
+cooperative planning cancellation between entries/before commit with late-result stop; bounded
+`wait_for_job_timeout` with MCP timeout reporting an exact discoverable job id/state without
+failure/retry/duplication; transfer manager planning-cancel/queue/effective controls localized in
+EN/CS/AR both trees and help updated. AI remains optional. Broader CLI/MCP expansion, priority
+parity, local AI diagnostics, WOPS and hardware benchmarks remain separate; CORE.UX is not
+complete.
+
 ## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
 
 [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,

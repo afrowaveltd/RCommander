@@ -12,10 +12,21 @@ z cílového panelu — můžete napsat jinou cestu. Volby dialogu:
 - **na pozadí** — přesun do fronty na pozadí, takže panely zůstanou použitelné.
   Plánování a zápis do databáze nyní běží mimo vlákno rozhraní, takže okno zůstává
   odezivé.
-- **priorita** (0–9) a **limit rychlosti** (MiB/s, prázdné = bez limitu). Priorita se
-  ukládá, zobrazuje a řadí v seznamu, ale v této verzi není omezená kapacita
-  pracovníků, takže zatím nemění pořadí běžící práce (zdokumentovaný dluh; žádný
-  druhý plánovač).
+- **priorita** (0–9) a **limit rychlosti** (MiB/s, prázdné = bez limitu). Priorita řídí
+  plánovač s omezenou kapacitou: nejvýše dva aktivní pracovníci a nejvýše jedna úloha na
+  známý přenosový svazek, takže naléhavý malý dokument může převzít další ověřenou hranici
+  souboru na sdíleném cíli a původní úloha pak automaticky pokračuje bez opakování hotových
+  souborů. Změny priority se uplatní na další bezpečné hranici (nikdy uvnitř publikace,
+  vrácení nebo úklidu zdroje); změny pro čekající úlohy platí hned. Změna limitu rychlosti
+  za běhu působí do jednoho probuzení tempače (20 ms) a jednoho zápisového bloku; požadované
+  a účinné nastavení se zobrazují odděleně. Správce přenosů ukazuje, proč úloha čeká (odmlka
+  před opakováním, obsazený svazek, kapacita nebo dokončování velkého souboru). Neznámou
+  topologii zařízení bere konzervativně jako jeden sdílený svazek; stejné účinné priority
+  jdou v pořadí vzniku a stárnutí (jeden stupeň za dvě předběhnutí vyšší prioritou) brání
+  vyhladovění. Naplánovaná úloha se nespustí jen uvolněním kapacity – spouští ji až výslovné
+  spuštění nebo obnovení, které znovu ověří oprávnění, identity a rozhodnutí o cíli. Pomalé
+  procházení adresářů lze ve správci zrušit; zrušení zastaví výčet mezi položkami a pozdní
+  výsledek plánování se označí jako zastavený, nikdy se nezkopíruje.
 
 Přesun v rámci jednoho souborového systému je přejmenování a je okamžitý; mezi
 systémy se data zkopírují a zdroj se poté odstraní.
@@ -70,10 +81,12 @@ přesně podle zadané úlohy. Pokryti jsou editory ukládající atomicky; záp
 už otevřeného handle a systémy bez podpory no-replace mají limity popsané ve
 zprávě CORE.UX.2 concurrent-last-operation.
 
-Priorita (0–9) je zatím jen řazení v seznamu, dokud nepřibude plánovač s omezenou
-kapacitou. Samostatné CLI nemá příkaz pro kopírování/přesun; MCP copy/move umí jen
-přepis (bez ověření, priority, limitu rychlosti, zastavení při chybě, pauzy a
-hromadných akcí).
+Priorita (0–9) se vynucuje v procesovém plánovači s omezenou kapacitou (dva pracovníci,
+jedna úloha na známý svazek); neznámá topologie sdílí konzervativní klíč. Samostatné CLI nemá
+příkaz pro kopírování/přesun; MCP copy/move umí jen přepis (bez ověření, priority, limitu
+rychlosti, zastavení při chybě, pauzy a hromadných akcí). Časový limit čekání MCP ohlásí
+stále dohledatelnou úlohu a její stav, ale úlohu nezastaví, neoznačí za chybnou, neopakuje
+ani nezduplikuje.
 
 ## Přenosy na pozadí
 

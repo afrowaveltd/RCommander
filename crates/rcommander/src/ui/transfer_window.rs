@@ -56,6 +56,7 @@ pub fn rows(model: &Model) -> Vec<TransferRow> {
 struct Actions {
     cancel: Option<u64>,
     cancel_all: bool,
+    cancel_plan: Option<u64>,
     pause: Option<u64>,
     resume: Option<u64>,
     stop: Option<u64>,
@@ -109,6 +110,50 @@ fn actions_for(
     }
 }
 
+fn queue_reason_text(model: &Model, reason: &str) -> Option<String> {
+    if reason == "planned" {
+        return Some(model.t("transfer.queue.planned").to_string());
+    }
+    if reason == "waiting_retry" {
+        return Some(model.t("transfer.queue.waiting_retry").to_string());
+    }
+    if reason == "waiting_higher_priority" {
+        return Some(
+            model
+                .t("transfer.queue.waiting_higher_priority")
+                .to_string(),
+        );
+    }
+    if reason == "waiting_capacity" {
+        return Some(model.t("transfer.queue.waiting_capacity").to_string());
+    }
+    if let Some(resource) = reason.strip_prefix("waiting_bottleneck:") {
+        return Some(format!(
+            "{} {}",
+            model.t("transfer.queue.waiting_bottleneck"),
+            resource
+        ));
+    }
+    if let Some(bytes) = reason
+        .strip_prefix("waiting_large_file:")
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return Some(format!(
+            "{} {}",
+            model.t("transfer.queue.waiting_large_file"),
+            rc_core::format::format_size_bytes(bytes)
+        ));
+    }
+    None
+}
+
+fn rate_label(model: &Model, limit: Option<u64>) -> String {
+    match limit {
+        Some(bytes) => format!("{}/s", rc_core::format::format_size_bytes(bytes)),
+        None => model.t("transfer.rate.unlimited").to_string(),
+    }
+}
+
 fn job_detail(
     ui: &mut egui::Ui,
     model: &Model,
@@ -134,6 +179,48 @@ fn job_detail(
         model.t("transfer.count.failed"),
         job.failed_items
     ));
+    let requested_priority = job.record.options.priority;
+    let effective_priority = job.record.effective.priority;
+    let requested_rate = job.record.options.rate_limit_bytes_per_sec;
+    let effective_rate = job.record.effective.rate_limit();
+    ui.label(
+        RichText::new(format!(
+            "{}: {} · {}: {} · {}: {} · {}: {}",
+            model.t("transfer.field.requested_priority"),
+            requested_priority,
+            model.t("transfer.field.effective_priority"),
+            effective_priority
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| model.t("transfer.field.not_applied").to_string()),
+            model.t("transfer.field.requested_rate"),
+            rate_label(model, requested_rate),
+            model.t("transfer.field.effective_rate"),
+            effective_rate
+                .map(|limit| rate_label(model, limit))
+                .unwrap_or_else(|| model.t("transfer.field.not_applied").to_string()),
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    if let Some(reason) = &job.queue_reason
+        && let Some(text) = queue_reason_text(model, reason)
+    {
+        ui.label(RichText::new(text).small().color(palette.warning));
+    }
+    if let Some(item) = job.items.iter().find(|item| {
+        item.state == TransferItemState::Running
+            && item.size_bytes >= rc_runtime::file_transfers::LARGE_FILE_BOUNDARY_NOTICE_BYTES
+    }) {
+        ui.label(
+            RichText::new(format!(
+                "{} ({})",
+                model.t("transfer.note.large_file"),
+                rc_core::format::format_size_bytes(item.size_bytes)
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
     if let Some(reason) = &job.record.reason {
         let text = if let Some(key) = transfer_reason_key(reason) {
             model.t(key).to_string()
@@ -289,6 +376,7 @@ fn exception_panel(
 pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
     let rows_snapshot = rows(model);
     let jobs_snapshot = model.file_transfer_jobs.clone();
+    let pending_plans = model.pending_transfer_plan_ids();
     let mut open = true;
     let mut actions = Actions::default();
     egui::Window::new(model.t("dialog.copy.background"))
@@ -304,7 +392,7 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
                 .iter()
                 .filter(|job| job.record.state == TransferJobState::Completed)
                 .collect();
-            if rows_snapshot.is_empty() && jobs_snapshot.is_empty() {
+            if rows_snapshot.is_empty() && jobs_snapshot.is_empty() && pending_plans.is_empty() {
                 ui.label(RichText::new(model.t("panel.empty")).color(palette.hidden));
                 ui.label(
                     RichText::new(model.t("status.ready"))
@@ -323,6 +411,23 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if !pending_plans.is_empty() {
+                        for plan_id in &pending_plans {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(model.t("transfer.state.planning")).strong(),
+                                );
+                                if ui
+                                    .small_button(model.t("transfer.control.cancel_plan"))
+                                    .clicked()
+                                {
+                                    actions.cancel_plan = Some(*plan_id);
+                                }
+                            });
+                        }
+                        ui.separator();
+                    }
                     if !active_jobs.is_empty() {
                         for job in &active_jobs {
                             let fraction = job.fraction();
@@ -433,6 +538,9 @@ pub fn show(ctx: &Context, model: &mut Model, palette: &Palette) -> bool {
         });
     if actions.cancel_all {
         model.cancel_transfers();
+    }
+    if let Some(id) = actions.cancel_plan {
+        model.cancel_pending_transfer_plan(id);
     }
     if let Some(id) = actions.cancel {
         model.cancel_transfer(id);
