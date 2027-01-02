@@ -11,7 +11,7 @@
 use crate::capability_routing::RoutingAuthorization;
 use crate::durable_tasks::SqliteTaskStore;
 use crate::orders::{OrderActor, OrderService};
-use crate::session_store::{StorageError, map_sql_error};
+use crate::session_store::{DbOperationMetrics, StorageError, map_sql_error};
 use rc_core::error::{CoreError, CoreResult};
 use rc_core::ops::{
     self, CancelToken, OverwriteMode, Progress, SameVolumeMove, TransferFault, TransferOptions,
@@ -699,6 +699,34 @@ impl DispatchState {
     }
 }
 
+/// Doc-hidden operational counters for transfer benchmarks and focused regression tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferOperationMetrics {
+    pub db: DbOperationMetrics,
+    pub job_records_decoded: u64,
+    pub item_rows_decoded: u64,
+    pub item_loads: u64,
+    pub full_job_loads: u64,
+    pub worker_starts: u64,
+    pub yields: u64,
+    pub boundary_checks: u64,
+    pub job_list_calls: u64,
+    pub wait_poll_reads: u64,
+}
+
+#[derive(Default)]
+struct TransferMetricCounters {
+    job_records_decoded: AtomicU64,
+    item_rows_decoded: AtomicU64,
+    item_loads: AtomicU64,
+    full_job_loads: AtomicU64,
+    worker_starts: AtomicU64,
+    yields: AtomicU64,
+    boundary_checks: AtomicU64,
+    job_list_calls: AtomicU64,
+    wait_poll_reads: AtomicU64,
+}
+
 struct Inner {
     store: SqliteTaskStore,
     profile_id: String,
@@ -711,6 +739,7 @@ struct Inner {
     timer_started: AtomicBool,
     shutdown: AtomicBool,
     crashed: AtomicBool,
+    metrics: TransferMetricCounters,
 }
 
 impl Drop for Inner {
@@ -1278,6 +1307,7 @@ impl FileTransferService {
                 timer_started: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 crashed: AtomicBool::new(false),
+                metrics: TransferMetricCounters::default(),
             }),
         }
     }
@@ -1405,6 +1435,10 @@ impl FileTransferService {
         auth: &RoutingAuthorization,
     ) -> Result<Vec<FileTransferJob>, TransferError> {
         Self::require_owner(auth)?;
+        self.inner
+            .metrics
+            .job_list_calls
+            .fetch_add(1, Ordering::Relaxed);
         let mut jobs = Vec::new();
         for id in self.list_job_ids()? {
             if let Some(job) = self.load_job_internal(id)? {
@@ -1436,6 +1470,10 @@ impl FileTransferService {
         let Some((digest, json)) = row else {
             return Ok(None);
         };
+        self.inner
+            .metrics
+            .job_records_decoded
+            .fetch_add(1, Ordering::Relaxed);
         let record: FileTransferJobRecord = serde_json::from_str(&json).map_err(|_| {
             TransferError::new(
                 "transfer_storage_corrupt",
@@ -1841,6 +1879,10 @@ impl FileTransferService {
     /// True when a ready job that ranks ahead of the running job is blocked by this job's slot or
     /// bottleneck. Called only at verified file boundaries, never during publication/cleanup.
     fn should_yield_for_higher_priority(&self, running_id: u64) -> bool {
+        self.inner
+            .metrics
+            .boundary_checks
+            .fetch_add(1, Ordering::Relaxed);
         let Ok(Some(current_record)) = self.load_record(running_id) else {
             return false;
         };
@@ -1921,6 +1963,10 @@ impl FileTransferService {
             yielded = true;
             Ok(true)
         })?;
+        if yielded {
+            self.inner.metrics.yields.fetch_add(1, Ordering::Relaxed);
+            emit_transfer_event_for_test("yield", id);
+        }
         Ok(yielded)
     }
 
@@ -1996,6 +2042,14 @@ impl FileTransferService {
                 .map_err(map_sql_error)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_error)
         })?;
+        self.inner
+            .metrics
+            .item_rows_decoded
+            .fetch_add(rows.len() as u64, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .item_loads
+            .fetch_add(1, Ordering::Relaxed);
         let mut items = Vec::new();
         for row in rows {
             let state = match row.7.as_str() {
@@ -2146,7 +2200,13 @@ impl FileTransferService {
     fn load_job_internal(&self, id: u64) -> Result<Option<FileTransferJob>, TransferError> {
         match self.load_record(id)? {
             None => Ok(None),
-            Some(record) => Ok(Some(self.assemble_job(record)?)),
+            Some(record) => {
+                self.inner
+                    .metrics
+                    .full_job_loads
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(Some(self.assemble_job(record)?))
+            }
         }
     }
 
@@ -2614,6 +2674,11 @@ impl FileTransferService {
             }
             map.insert(id, live.clone());
         }
+        self.inner
+            .metrics
+            .worker_starts
+            .fetch_add(1, Ordering::Relaxed);
+        emit_transfer_event_for_test("worker_start", id);
         let thread_cancel = cancel.clone();
         let thread_stop = stop_requested.clone();
         let thread_rate = rate_control.clone();
@@ -2700,6 +2765,7 @@ impl FileTransferService {
             } else if !crashed {
                 service.dispatch_try_start();
             }
+            emit_transfer_event_for_test("worker_exit", id);
         });
         if let Ok(mut guard) = live.join.lock() {
             *guard = Some(handle);
@@ -3206,6 +3272,10 @@ impl FileTransferService {
                     let _ = handle.join();
                 }
             }
+            self.inner
+                .metrics
+                .wait_poll_reads
+                .fetch_add(1, Ordering::Relaxed);
             let job = self.load_job_internal(id)?.ok_or_else(|| {
                 TransferError::new("transfer_job_not_found", "Transfer job was not found.")
             })?;
@@ -3284,6 +3354,57 @@ impl FileTransferService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+    }
+
+    /// Reset doc-hidden transfer operational counters.
+    #[doc(hidden)]
+    pub fn reset_metrics_for_test(&self) {
+        self.inner.store.database().reset_metrics_for_test();
+        self.inner
+            .metrics
+            .job_records_decoded
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .item_rows_decoded
+            .store(0, Ordering::Relaxed);
+        self.inner.metrics.item_loads.store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .full_job_loads
+            .store(0, Ordering::Relaxed);
+        self.inner.metrics.worker_starts.store(0, Ordering::Relaxed);
+        self.inner.metrics.yields.store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .boundary_checks
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .job_list_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .wait_poll_reads
+            .store(0, Ordering::Relaxed);
+    }
+
+    /// Snapshot doc-hidden transfer operational counters plus the shared SQLite counters.
+    #[doc(hidden)]
+    pub fn metrics_for_test(&self) -> TransferOperationMetrics {
+        let m = &self.inner.metrics;
+        TransferOperationMetrics {
+            db: self.inner.store.database().metrics_for_test(),
+            job_records_decoded: m.job_records_decoded.load(Ordering::Relaxed),
+            item_rows_decoded: m.item_rows_decoded.load(Ordering::Relaxed),
+            item_loads: m.item_loads.load(Ordering::Relaxed),
+            full_job_loads: m.full_job_loads.load(Ordering::Relaxed),
+            worker_starts: m.worker_starts.load(Ordering::Relaxed),
+            yields: m.yields.load(Ordering::Relaxed),
+            boundary_checks: m.boundary_checks.load(Ordering::Relaxed),
+            job_list_calls: m.job_list_calls.load(Ordering::Relaxed),
+            wait_poll_reads: m.wait_poll_reads.load(Ordering::Relaxed),
+        }
     }
 
     pub fn live_progress(&self, id: u64) -> Option<(f32, String)> {
@@ -5861,6 +5982,32 @@ fn maybe_delay_planning(source: &Path, cancel: &CancelToken) -> CoreResult<()> {
         }
     }
     cancel.check()
+}
+
+#[doc(hidden)]
+pub type TransferEventHook = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+fn transfer_event_hook() -> &'static Mutex<Option<TransferEventHook>> {
+    static HOOK: std::sync::OnceLock<Mutex<Option<TransferEventHook>>> = std::sync::OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+/// Test-only observer for transfer lifecycle events (`worker_start`, `yield`, `worker_exit`).
+#[doc(hidden)]
+pub fn set_transfer_event_hook_for_test(hook: Option<TransferEventHook>) {
+    *transfer_event_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+fn emit_transfer_event_for_test(event: &str, job_id: u64) {
+    let hook = transfer_event_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(event, job_id);
+    }
 }
 
 #[doc(hidden)]

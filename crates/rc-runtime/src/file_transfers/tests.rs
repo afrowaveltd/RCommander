@@ -1073,8 +1073,12 @@ fn benchmark_baseline_vs_queue_disposable() {
         .unwrap();
     let started = std::time::Instant::now();
     service.start_job(&auth, job.id(), 1_990_000_001).unwrap();
+    // Submission return is the synchronous start_job call only; waiting for the worker is a
+    // separate phase (the earlier CORE.UX.3 print labelled start+wait as `dispatch_return`).
+    let submit_return_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let wait_started = std::time::Instant::now();
     let queued = wait(&service, &auth, job.id());
-    let dispatch_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let wait_ms = wait_started.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(
         queued.state(),
         TransferJobState::Completed,
@@ -1098,12 +1102,13 @@ fn benchmark_baseline_vs_queue_disposable() {
     assert_eq!(verified.state(), TransferJobState::Completed);
     let mib = 64.0;
     eprintln!(
-        "BENCH large_64MiB baseline_no_verify={:.3}s={:.1}MiB/s queue_no_verify={:.3}s={:.1}MiB/s dispatch_return={:.1}ms queue_verify_on={:.3}s={:.1}MiB/s retries=0",
+        "BENCH large_64MiB baseline_no_verify={:.3}s={:.1}MiB/s queue_no_verify={:.3}s={:.1}MiB/s submit_return={:.3}ms wait={:.1}ms queue_verify_on={:.3}s={:.1}MiB/s retries=0",
         baseline_elapsed.as_secs_f64(),
         mib / baseline_elapsed.as_secs_f64(),
         queue_elapsed.as_secs_f64(),
         mib / queue_elapsed.as_secs_f64(),
-        dispatch_ms,
+        submit_return_ms,
+        wait_ms,
         verify_elapsed.as_secs_f64(),
         mib / verify_elapsed.as_secs_f64()
     );
@@ -1136,7 +1141,11 @@ fn benchmark_baseline_vs_queue_disposable() {
         vec![small_src.clone()],
         small_queue.clone(),
     );
+    let create_started = std::time::Instant::now();
     let job = service.create_job(&auth, request, 1_990_000_020).unwrap();
+    let many_create = create_started.elapsed();
+    // Historical label: `queue` below excludes planning+persistence (create_job) and measures
+    // only execution after start_job until wait returns.
     let many_start = std::time::Instant::now();
     service.start_job(&auth, job.id(), 1_990_000_021).unwrap();
     let many_done = wait(&service, &auth, job.id());
@@ -1153,11 +1162,13 @@ fn benchmark_baseline_vs_queue_disposable() {
         1000
     );
     eprintln!(
-        "BENCH many_small_1000x4KiB baseline={:.3}s={:.0}files/s queue={:.3}s={:.0}files/s retries=0",
+        "BENCH many_small_1000x4KiB baseline={:.3}s={:.0}files/s queue_execution_after_create={:.3}s={:.0}files/s create_plan_persist={:.3}s total_create_plus_execution={:.3}s retries=0",
         base_many.as_secs_f64(),
         1000.0 / base_many.as_secs_f64(),
         queue_many.as_secs_f64(),
-        1000.0 / queue_many.as_secs_f64()
+        1000.0 / queue_many.as_secs_f64(),
+        many_create.as_secs_f64(),
+        (many_create + queue_many).as_secs_f64()
     );
     // Cross-volume E: (workspace SSD) -> C: (profile SSD), 64 MiB, disposable under target/.
     let e_root = PathBuf::from("E:/Programming/RCommander/target/rcux-bench");
@@ -4360,5 +4371,522 @@ mod coreux3_dispatch_tests {
         let jobs = service.list_jobs(&auth).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].record.state, TransferJobState::Completed);
+    }
+}
+
+#[cfg(test)]
+mod coreux4_bench {
+    use super::super::{TransferEventHook, set_transfer_event_hook_for_test};
+    use super::*;
+    use rc_core::ops::{PublicationPoint, TransferOptions, copy as ops_copy};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct EventSink {
+        started: Mutex<HashMap<u64, Instant>>,
+        exited: Mutex<HashSet<u64>>,
+        exit_cv: Condvar,
+        exit_times: Mutex<HashMap<u64, Instant>>,
+    }
+
+    impl EventSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                started: Mutex::new(HashMap::new()),
+                exited: Mutex::new(HashSet::new()),
+                exit_cv: Condvar::new(),
+                exit_times: Mutex::new(HashMap::new()),
+            })
+        }
+
+        fn hook(sink: &Arc<Self>) -> TransferEventHook {
+            let sink = sink.clone();
+            Arc::new(move |event, id| match event {
+                "worker_start" => {
+                    sink.started
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .entry(id)
+                        .or_insert_with(Instant::now);
+                }
+                "worker_exit" => {
+                    sink.exit_times
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(id, Instant::now());
+                    sink.exited
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(id);
+                    sink.exit_cv.notify_all();
+                }
+                _ => {}
+            })
+        }
+
+        fn wait_exit(&self, id: u64, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut guard = self.exited.lock().unwrap_or_else(|p| p.into_inner());
+            while !guard.contains(&id) {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .exit_cv
+                    .wait_timeout(guard, (deadline - now).min(Duration::from_millis(100)))
+                    .unwrap_or_else(|p| p.into_inner());
+                guard = next;
+            }
+            true
+        }
+    }
+
+    struct HookReset;
+
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            rc_core::ops::set_publication_hook_for_test(None);
+            set_transfer_event_hook_for_test(None);
+        }
+    }
+
+    fn flat_content(index: usize, size: usize) -> Vec<u8> {
+        vec![(index % 251) as u8; size]
+    }
+
+    struct FlatWorkload {
+        _root: tempfile::TempDir,
+        sources: Vec<PathBuf>,
+        file_count: usize,
+        total_bytes: u64,
+        verify: bool,
+        label: String,
+    }
+
+    fn make_flat(file_count: usize, size: usize, verify: bool, label: &str) -> FlatWorkload {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let mut sources = Vec::with_capacity(file_count);
+        for index in 0..file_count {
+            let path = src.join(format!("f{index:05}.bin"));
+            fs::write(&path, flat_content(index, size)).unwrap();
+            sources.push(path);
+        }
+        FlatWorkload {
+            _root: root,
+            sources,
+            file_count,
+            total_bytes: (file_count * size) as u64,
+            verify,
+            label: label.to_string(),
+        }
+    }
+
+    fn make_nested() -> FlatWorkload {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("nested-src");
+        fs::create_dir_all(&src).unwrap();
+        let mut sources = Vec::new();
+        let mut total_bytes = 0u64;
+        let mut index = 0usize;
+        for dir_index in 0..20 {
+            let dir = src.join(format!("level-{}/sub-{}", dir_index % 4, dir_index));
+            fs::create_dir_all(&dir).unwrap();
+            for file_index in 0..50 {
+                let size = match file_index % 4 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 128,
+                    _ => 4096,
+                };
+                let path = dir.join(format!("nested-{file_index:03}.bin"));
+                fs::write(&path, flat_content(index, size)).unwrap();
+                sources.push(path);
+                total_bytes += size as u64;
+                index += 1;
+            }
+        }
+        fs::create_dir_all(src.join("empty-dir")).unwrap();
+        let entry_count = fs::read_dir(&src).unwrap().count();
+        let _ = entry_count;
+        // Queue copies the whole directory tree, including nested directories and the empty dir.
+        let sources_for_job = vec![src];
+        let file_count = index;
+        FlatWorkload {
+            _root: root,
+            sources: sources_for_job,
+            file_count,
+            total_bytes,
+            verify: false,
+            label: "nested_mixed".into(),
+        }
+    }
+
+    fn request_for(sources: Vec<PathBuf>, destination: &Path, verify: bool) -> TransferRequest {
+        let mut request =
+            TransferRequest::new(TransferKind::Copy, sources, destination.to_path_buf());
+        request.options.overwrite = OverwriteMode::Fail;
+        request.options.preserve_times = true;
+        request.options.preserve_permissions = false;
+        request.options.keep_symlinks = false;
+        request.options.verify = verify;
+        request.options.stop_on_error = false;
+        request.options.priority = 5;
+        request.options.max_attempts = 1;
+        request.options.retry_backoff_ms = 0;
+        request.options.rate_limit_bytes_per_sec = None;
+        request.options.buffer_size = 64 * 1024;
+        request
+    }
+
+    fn direct_transfer_options(verify: bool) -> TransferOptions {
+        TransferOptions {
+            overwrite: OverwriteMode::Fail,
+            preserve_times: true,
+            preserve_permissions: false,
+            keep_symlinks: false,
+            verify,
+            buffer_size: 64 * 1024,
+            ..Default::default()
+        }
+    }
+
+    fn assert_flat_destination(workload: &FlatWorkload, dest: &Path, size: usize) {
+        assert_eq!(
+            fs::read_dir(dest).unwrap().filter_map(Result::ok).count(),
+            workload.file_count
+        );
+        for (index, source) in workload.sources.iter().enumerate() {
+            let name = source.file_name().unwrap();
+            let target = dest.join(name);
+            assert_eq!(fs::read(&target).unwrap(), flat_content(index, size));
+        }
+    }
+
+    struct PublicationLog {
+        first: Mutex<Option<Instant>>,
+        last: Mutex<Option<Instant>>,
+        seen: Mutex<HashSet<PathBuf>>,
+        total: std::sync::atomic::AtomicUsize,
+    }
+
+    fn install_publication_log(
+        scope: &Path,
+    ) -> (Arc<PublicationLog>, rc_core::ops::PublicationHook) {
+        let log = Arc::new(PublicationLog {
+            first: Mutex::new(None),
+            last: Mutex::new(None),
+            seen: Mutex::new(HashSet::new()),
+            total: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let log_for_hook = log.clone();
+        let scope = scope.to_path_buf();
+        let hook: rc_core::ops::PublicationHook = Arc::new(move |point, path| {
+            if point != PublicationPoint::AfterFinalExistenceCheck || !path.starts_with(&scope) {
+                return;
+            }
+            let now = Instant::now();
+            let mut first = log_for_hook.first.lock().unwrap_or_else(|p| p.into_inner());
+            if first.is_none() {
+                *first = Some(now);
+            }
+            *log_for_hook.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
+            log_for_hook
+                .seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(path.to_path_buf());
+            log_for_hook
+                .total
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        (log, hook)
+    }
+
+    fn ms(duration: Duration) -> f64 {
+        duration.as_secs_f64() * 1000.0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn print_metrics(
+        scenario: &str,
+        mode: &str,
+        phase: &str,
+        metrics: super::super::TransferOperationMetrics,
+    ) {
+        eprintln!(
+            "BENCH4_METRICS scenario={scenario} mode={mode} phase={phase} reads={} writes={} commits={} read_lock_wait_ms={:.2} write_lock_wait_ms={:.2} records_decoded={} rows_decoded={} item_loads={} full_job_loads={} worker_starts={} yields={} boundary_checks={} job_list_calls={} wait_poll_reads={}",
+            metrics.db.reads,
+            metrics.db.writes,
+            metrics.db.commits,
+            metrics.db.read_lock_wait_ns as f64 / 1e6,
+            metrics.db.write_lock_wait_ns as f64 / 1e6,
+            metrics.job_records_decoded,
+            metrics.item_rows_decoded,
+            metrics.item_loads,
+            metrics.full_job_loads,
+            metrics.worker_starts,
+            metrics.yields,
+            metrics.boundary_checks,
+            metrics.job_list_calls,
+            metrics.wait_poll_reads
+        );
+    }
+
+    fn run_direct(workload: &FlatWorkload, size: usize) {
+        let dest_root = tempfile::tempdir().unwrap();
+        let dest = dest_root.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let options = direct_transfer_options(workload.verify);
+        let started = Instant::now();
+        for source in &workload.sources {
+            let target = dest.join(source.file_name().unwrap());
+            ops_copy(source, &target, &options, &CancelToken::new(), None).unwrap();
+        }
+        let elapsed = started.elapsed();
+        assert_flat_destination(workload, &dest, size);
+        eprintln!(
+            "BENCH4 scenario={} mode=direct files={} bytes={} verify={} total_ms={:.3} MiB_per_s={:.1}",
+            workload.label,
+            workload.file_count,
+            workload.total_bytes,
+            workload.verify,
+            ms(elapsed),
+            (workload.total_bytes as f64 / (1024.0 * 1024.0)) / elapsed.as_secs_f64()
+        );
+    }
+
+    fn run_queue(workload: &FlatWorkload, mode: &str, size_for_flat_check: Option<usize>) {
+        let _hook_reset = HookReset;
+        let (dir, service, auth) = fixture();
+        let dest = dir.path().join("bench-dest");
+        fs::create_dir_all(&dest).unwrap();
+        let sink = EventSink::new();
+        set_transfer_event_hook_for_test(Some(EventSink::hook(&sink)));
+        let (publication_log, publication_hook) = install_publication_log(&dest);
+        rc_core::ops::set_publication_hook_for_test(Some(publication_hook));
+        let request = request_for(workload.sources.clone(), &dest, workload.verify);
+        service.reset_metrics_for_test();
+        let create_started = Instant::now();
+        let job = service.create_job(&auth, request, 1_995_000_000).unwrap();
+        let create_elapsed = create_started.elapsed();
+        let create_metrics = service.metrics_for_test();
+        let id = job.id();
+        service.reset_metrics_for_test();
+        let submit_started = Instant::now();
+        service.start_job(&auth, id, 1_995_000_001).unwrap();
+        let submit_elapsed = submit_started.elapsed();
+        let submit_end = Instant::now();
+        let terminal_time;
+        let wait_call_ms;
+        let done = match mode {
+            "none" => {
+                wait_call_ms = 0.0;
+                assert!(
+                    sink.wait_exit(id, Duration::from_secs(240)),
+                    "worker exit event"
+                );
+                terminal_time = *sink
+                    .exit_times
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&id)
+                    .unwrap_or(&Instant::now());
+                service.get_job(&auth, id).unwrap().unwrap()
+            }
+            "sync" => {
+                let wait_started = Instant::now();
+                let job = service.wait_for_job(id).unwrap();
+                wait_call_ms = ms(wait_started.elapsed());
+                terminal_time = Instant::now();
+                job
+            }
+            "poll" => {
+                wait_call_ms = 0.0;
+                let mut polls = 0u32;
+                loop {
+                    polls += 1;
+                    let jobs = service.list_jobs(&auth).unwrap();
+                    if let Some(job) = jobs.into_iter().find(|job| job.id() == id) {
+                        if job.record.state.is_terminal() {
+                            terminal_time = Instant::now();
+                            break job;
+                        }
+                    }
+                    assert!(polls < 10_000, "poll loop bounded");
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+            other => panic!("unknown mode {other}"),
+        };
+        let metrics = service.metrics_for_test();
+        let submit_end_to_terminal = terminal_time.saturating_duration_since(submit_end);
+        assert_eq!(
+            done.record.state,
+            TransferJobState::Completed,
+            "{:?}",
+            done.grouped_exceptions()
+        );
+        assert_eq!(done.failed_items, 0);
+        assert_eq!(done.succeeded_items, workload.file_count as u64);
+        assert_eq!(
+            publication_log
+                .total
+                .load(std::sync::atomic::Ordering::Relaxed),
+            workload.file_count,
+            "exactly one publication per source file (no duplicates)"
+        );
+        assert_eq!(
+            publication_log
+                .seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            workload.file_count
+        );
+        if let Some(size) = size_for_flat_check {
+            assert_flat_destination(workload, &dest, size);
+            assert_no_temp_files(&dest);
+        } else if workload.label == "large64" {
+            assert_eq!(
+                fs::read(
+                    workload.sources[0]
+                        .file_name()
+                        .map(|n| dest.join(n))
+                        .unwrap()
+                )
+                .unwrap()
+                .len() as u64,
+                workload.total_bytes
+            );
+            assert_no_temp_files(&dest);
+        } else if workload.label == "nested_mixed" {
+            let copied = dest.join("nested-src");
+            assert!(copied.exists());
+            let mut count = 0usize;
+            fn walk(dir: &Path, count: &mut usize, bytes: &mut u64) {
+                for entry in fs::read_dir(dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, count, bytes);
+                    } else {
+                        *count += 1;
+                        *bytes += fs::metadata(&path).unwrap().len();
+                    }
+                }
+            }
+            let mut bytes = 0u64;
+            walk(&copied, &mut count, &mut bytes);
+            assert_eq!(count, workload.file_count);
+            assert_eq!(bytes, workload.total_bytes);
+            assert_no_temp_files(&copied);
+        }
+        let worker_started = *sink
+            .started
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .unwrap_or(&submit_end);
+        let first_pub = *publication_log
+            .first
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let last_pub = *publication_log
+            .last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        eprintln!(
+            "BENCH4 scenario={} mode={} files={} bytes={} verify={} total_ms={:.3} create_plan_persist_ms={:.3} submit_return_ms={:.3} queue_delay_ms={:.3} first_publish_ms={:.3} last_publish_ms={:.3} terminal_ms={:.3} wait_call_ms={:.1} MiB_per_s={:.2}",
+            workload.label,
+            mode,
+            workload.file_count,
+            workload.total_bytes,
+            workload.verify,
+            ms(terminal_time.saturating_duration_since(create_started)),
+            ms(create_elapsed),
+            ms(submit_elapsed),
+            ms(worker_started.saturating_duration_since(submit_end)),
+            ms(first_pub
+                .unwrap_or(submit_end)
+                .saturating_duration_since(submit_end)),
+            ms(last_pub
+                .unwrap_or(submit_end)
+                .saturating_duration_since(submit_end)),
+            ms(submit_end_to_terminal),
+            wait_call_ms,
+            (workload.total_bytes as f64 / (1024.0 * 1024.0))
+                / submit_end_to_terminal.as_secs_f64().max(1e-9)
+        );
+        print_metrics(&workload.label, mode, "create", create_metrics);
+        print_metrics(&workload.label, mode, "execution", metrics);
+    }
+
+    #[test]
+    #[ignore = "manual disposable CORE.UX.4 benchmark harness; release-mode, warm-up and repetitions run externally"]
+    fn benchmark_coreux4_instrumented_disposable() {
+        let workload = std::env::var("RC_COREUX4_WORKLOAD").unwrap_or_else(|_| "small1000".into());
+        let modes =
+            std::env::var("RC_COREUX4_MODES").unwrap_or_else(|_| "direct,none,sync,poll".into());
+        let modes: Vec<&str> = modes
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        match workload.as_str() {
+            "small1000" => {
+                let wl = make_flat(1000, 4096, false, "small1000");
+                for mode in modes {
+                    if mode == "direct" {
+                        run_direct(&wl, 4096);
+                    } else {
+                        run_queue(&wl, mode, Some(4096));
+                    }
+                }
+            }
+            "small10000" => {
+                let wl = make_flat(10000, 4096, false, "small10000");
+                for mode in modes {
+                    if mode == "direct" {
+                        run_direct(&wl, 4096);
+                    } else {
+                        run_queue(&wl, mode, Some(4096));
+                    }
+                }
+            }
+            "nested" => {
+                let wl = make_nested();
+                for mode in modes {
+                    if mode == "direct" {
+                        eprintln!(
+                            "BENCH4 scenario=nested_mixed mode=direct skipped=nested_tree_comparison"
+                        );
+                    } else {
+                        run_queue(&wl, mode, None);
+                    }
+                }
+            }
+            "large64" | "large64_verify" => {
+                let verify = std::env::var("RC_COREUX4_VERIFY")
+                    .map(|v| v == "1")
+                    .unwrap_or(false);
+                let label = if verify {
+                    "large64_verify_on"
+                } else {
+                    "large64_verify_off"
+                };
+                let wl = make_flat(1, 64 * 1024 * 1024, verify, label);
+                for mode in modes {
+                    if mode == "direct" {
+                        run_direct(&wl, 64 * 1024 * 1024);
+                    } else {
+                        run_queue(&wl, mode, None);
+                    }
+                }
+            }
+            other => panic!("unknown RC_COREUX4_WORKLOAD {other}"),
+        }
     }
 }

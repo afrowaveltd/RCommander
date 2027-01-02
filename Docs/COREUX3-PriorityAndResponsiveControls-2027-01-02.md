@@ -201,6 +201,18 @@ profiles/roots on the available local NTFS storage; OS page cache not dropped; `
   unbounded limits (64,64, simulation of the old concurrent behavior in the same build) **0.078 s
   = 817.6 MiB/s**. Same-volume serialization intentionally trades some page-cache throughput for
   bounded contention and predictable priority at the next file boundary.
+
+**2027-01-02 — CORE.UX.4 measurement-label clarification (historical values retained).** Review
+for CORE.UX.4 found two mislabelled fields in `benchmark_baseline_vs_queue_disposable`, not a
+change to the recorded runs: (1) `dispatch_return=78.8ms` was computed after `wait()` returned, so
+it measured submission-start plus waiting for the whole 64 MiB job, not the synchronous
+`start_job` return; the benchmark now times `start_job` alone (`submit_return`) and `wait`
+separately. (2) the `many_small_1000x4KiB queue=12.062s` timer started after `create_job`, so it
+measured execution after planning/persistence, not total queue latency; the benchmark now reports
+`create_plan_persist` separately from `queue_execution_after_create`. The original numbers above
+(2.512 s direct vs 12.062 s queue) remain as historical measurements and are not treated as a
+controlled attribution of the cause; CORE.UX.4 establishes a phase-separated, instrumented
+baseline on the reviewed main before tuning.
 - Automated responsiveness evidence from passing tests: GUI planning returns < 250 ms during a
   700 ms delayed enumeration; independent job finishes < 300 ms while that plan is in flight;
   planning cancel during a 900 ms delay < 400 ms; pause/stop under 64 KiB/s throttle < 1.2 s;
