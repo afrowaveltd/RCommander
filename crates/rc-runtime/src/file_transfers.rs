@@ -11,7 +11,7 @@
 use crate::capability_routing::RoutingAuthorization;
 use crate::durable_tasks::SqliteTaskStore;
 use crate::orders::{OrderActor, OrderService};
-use crate::session_store::{StorageError, map_sql_error};
+use crate::session_store::{DbOperationMetrics, StorageError, map_sql_error};
 use rc_core::error::{CoreError, CoreResult};
 use rc_core::ops::{
     self, CancelToken, OverwriteMode, Progress, SameVolumeMove, TransferFault, TransferOptions,
@@ -34,10 +34,15 @@ pub const MAX_PRIORITY: u8 = 9;
 /// bottleneck key so two unrelated jobs cannot both assume an unproven independent device.
 pub const DEFAULT_MAX_ACTIVE_WORKERS: usize = 2;
 pub const DEFAULT_MAX_PER_RESOURCE: usize = 1;
-/// Fairness rule: every completed dispatch decision that passes over a ready job raises its
-/// effective priority by one level (capped at 9). Two skips per level bounds starvation to at
-/// most 18 higher-priority dispatches; equal effective priority falls back to oldest created_at
-/// then lowest job id.
+/// Fairness rule: each genuinely qualifying skip raises a waiting job's effective priority by one
+/// level after two skips (capped at 9). A skip qualifies only when the waiting job was itself
+/// eligible to run (submitted, retry-due, and its volume/global capacity was available) while a
+/// strictly higher requested-priority job was dispatched ahead of it; jobs blocked by another
+/// bottleneck or in retry backoff are not aged by unrelated activity. A priority-0 job reaches
+/// effective 9 after 18 qualifying skips, but this is NOT an unconditional 18-dispatch deadline:
+/// an older priority-9 backlog still wins the created_at tie, while newer arrivals created after
+/// the low job lose that tie. Equal effective priority falls back to oldest created_at then
+/// lowest job id.
 pub const FAIRNESS_SKIPS_PER_LEVEL: u32 = 2;
 pub const UNKNOWN_TOPOLOGY_RESOURCE: &str = "topology:unknown";
 /// A running file at or above this size is reported in the UI as a possible delay before a
@@ -527,6 +532,73 @@ pub struct FileTransferJob {
     pub queue_reason: Option<String>,
 }
 
+/// Lightweight job summary used by list/detail-on-demand UI refresh without decoding every item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTransferJobSummary {
+    pub record: FileTransferJobRecord,
+    pub bytes_done: u64,
+    pub succeeded_items: u64,
+    pub skipped_items: u64,
+    pub failed_items: u64,
+    pub not_run_items: u64,
+    pub queue_reason: Option<String>,
+    /// Size of the currently running file when it is at/above the large-file notice threshold
+    /// candidate (raw running file size; the UI compares with LARGE_FILE_BOUNDARY_NOTICE_BYTES).
+    pub running_file_bytes: u64,
+}
+
+impl FileTransferJobSummary {
+    pub fn id(&self) -> u64 {
+        self.record.id
+    }
+    pub fn state(&self) -> TransferJobState {
+        self.record.state
+    }
+    pub fn fraction(&self) -> f32 {
+        if self.record.total_bytes > 0 {
+            (self.bytes_done as f32 / self.record.total_bytes as f32).clamp(0.0, 1.0)
+        } else {
+            let done = self.succeeded_items + self.skipped_items + self.failed_items;
+            if self.record.total_items > 0 {
+                (done as f32 / self.record.total_items as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+    }
+    pub fn needs_detail(&self) -> bool {
+        self.failed_items > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileTransferJobSummaryIndexEntry {
+    pub id: u64,
+    pub revision: u64,
+    pub state: TransferJobState,
+}
+
+/// Build a summary from an already-loaded full job (planning/activation/reporting paths).
+pub fn summary_from_job(job: &FileTransferJob) -> FileTransferJobSummary {
+    let running_file_bytes = job
+        .items
+        .iter()
+        .filter(|item| item.state == TransferItemState::Running && item.kind == "file")
+        .map(|item| item.size_bytes)
+        .max()
+        .unwrap_or(0);
+    FileTransferJobSummary {
+        record: job.record.clone(),
+        bytes_done: job.bytes_done,
+        succeeded_items: job.succeeded_items,
+        skipped_items: job.skipped_items,
+        failed_items: job.failed_items,
+        not_run_items: job.not_run_items,
+        queue_reason: job.queue_reason.clone(),
+        running_file_bytes,
+    }
+}
+
 impl FileTransferJob {
     pub fn id(&self) -> u64 {
         self.record.id
@@ -659,6 +731,7 @@ struct LiveProgress {
     bytes_done: u64,
     files_done: u64,
     current_file: String,
+    current_file_size: u64,
 }
 
 struct LiveJob {
@@ -683,6 +756,10 @@ struct DispatchState {
     global_limit: usize,
     resource_limit: usize,
     running: BTreeMap<u64, DispatchRunning>,
+    /// Slots reserved for candidates whose durable claim is in flight. Reservations count
+    /// against global/resource capacity so a concurrent submit cannot start a second worker
+    /// while the first claim is between selection and registration.
+    reserved: BTreeMap<u64, DispatchRunning>,
     ready: BTreeMap<u64, DispatchReady>,
     carry_skips: BTreeMap<u64, u32>,
 }
@@ -693,10 +770,61 @@ impl DispatchState {
             global_limit: DEFAULT_MAX_ACTIVE_WORKERS,
             resource_limit: DEFAULT_MAX_PER_RESOURCE,
             running: BTreeMap::new(),
+            reserved: BTreeMap::new(),
             ready: BTreeMap::new(),
             carry_skips: BTreeMap::new(),
         }
     }
+
+    fn active_count(&self) -> usize {
+        self.running.len() + self.reserved.len()
+    }
+
+    fn resource_usage(&self, resource: &str) -> usize {
+        self.running
+            .values()
+            .chain(self.reserved.values())
+            .filter(|slot| slot.resources.iter().any(|key| key == resource))
+            .count()
+    }
+}
+
+struct DispatchCandidate {
+    id: u64,
+    record: FileTransferJobRecord,
+    skips: u32,
+    resources: Vec<String>,
+    base_priority: u8,
+}
+
+/// Doc-hidden operational counters for transfer benchmarks and focused regression tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferOperationMetrics {
+    pub db: DbOperationMetrics,
+    pub job_records_decoded: u64,
+    pub item_rows_decoded: u64,
+    pub item_loads: u64,
+    pub full_job_loads: u64,
+    pub worker_starts: u64,
+    pub yields: u64,
+    pub boundary_checks: u64,
+    pub job_list_calls: u64,
+    pub job_summary_loads: u64,
+    pub wait_poll_reads: u64,
+}
+
+#[derive(Default)]
+struct TransferMetricCounters {
+    job_records_decoded: AtomicU64,
+    item_rows_decoded: AtomicU64,
+    item_loads: AtomicU64,
+    full_job_loads: AtomicU64,
+    worker_starts: AtomicU64,
+    yields: AtomicU64,
+    boundary_checks: AtomicU64,
+    job_list_calls: AtomicU64,
+    job_summary_loads: AtomicU64,
+    wait_poll_reads: AtomicU64,
 }
 
 struct Inner {
@@ -708,9 +836,12 @@ struct Inner {
     progress: Mutex<BTreeMap<u64, LiveProgress>>,
     dispatch: Mutex<DispatchState>,
     dispatch_cv: Condvar,
+    completion_epoch: Mutex<u64>,
+    completion_cv: Condvar,
     timer_started: AtomicBool,
     shutdown: AtomicBool,
     crashed: AtomicBool,
+    metrics: TransferMetricCounters,
 }
 
 impl Drop for Inner {
@@ -1275,9 +1406,12 @@ impl FileTransferService {
                 progress: Mutex::new(BTreeMap::new()),
                 dispatch: Mutex::new(DispatchState::new()),
                 dispatch_cv: Condvar::new(),
+                completion_epoch: Mutex::new(0),
+                completion_cv: Condvar::new(),
                 timer_started: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 crashed: AtomicBool::new(false),
+                metrics: TransferMetricCounters::default(),
             }),
         }
     }
@@ -1405,6 +1539,10 @@ impl FileTransferService {
         auth: &RoutingAuthorization,
     ) -> Result<Vec<FileTransferJob>, TransferError> {
         Self::require_owner(auth)?;
+        self.inner
+            .metrics
+            .job_list_calls
+            .fetch_add(1, Ordering::Relaxed);
         let mut jobs = Vec::new();
         for id in self.list_job_ids()? {
             if let Some(job) = self.load_job_internal(id)? {
@@ -1436,6 +1574,10 @@ impl FileTransferService {
         let Some((digest, json)) = row else {
             return Ok(None);
         };
+        self.inner
+            .metrics
+            .job_records_decoded
+            .fetch_add(1, Ordering::Relaxed);
         let record: FileTransferJobRecord = serde_json::from_str(&json).map_err(|_| {
             TransferError::new(
                 "transfer_storage_corrupt",
@@ -1489,6 +1631,7 @@ impl FileTransferService {
         })?;
         if updated == 1 {
             *record = next;
+            self.notify_completion();
             Ok(())
         } else {
             Err(TransferError::new(
@@ -1662,30 +1805,125 @@ impl FileTransferService {
     }
 
     fn dispatch_running_resources(dispatch: &DispatchState, resources: &[String]) -> bool {
-        if dispatch.running.len() >= dispatch.global_limit {
+        if dispatch.active_count() >= dispatch.global_limit {
             return false;
         }
         for resource in resources {
-            let count = dispatch
-                .running
-                .values()
-                .filter(|slot| slot.resources.contains(resource))
-                .count();
-            if count >= dispatch.resource_limit {
+            if dispatch.resource_usage(resource) >= dispatch.resource_limit {
                 return false;
             }
         }
         true
     }
 
+    /// True only when releasing `running_id` alone would let a candidate with `resources` fit,
+    /// considering both running and in-flight reserved slots. Used to avoid yielding when another
+    /// running/reserved job still occupies the candidate's bottleneck (for example A on X, B on Y
+    /// leaving no room for urgent C on Y).
+    fn dispatch_would_unblock_without(
+        dispatch: &DispatchState,
+        running_id: u64,
+        resources: &[String],
+    ) -> bool {
+        let total_after = dispatch
+            .running
+            .len()
+            .saturating_sub(1)
+            .saturating_add(dispatch.reserved.len());
+        if total_after >= dispatch.global_limit {
+            return false;
+        }
+        for resource in resources {
+            let in_running_after = dispatch
+                .running
+                .iter()
+                .filter(|(id, slot)| **id != running_id && slot.resources.contains(resource))
+                .count();
+            let in_reserved = dispatch
+                .reserved
+                .values()
+                .filter(|slot| slot.resources.contains(resource))
+                .count();
+            if in_running_after + in_reserved >= dispatch.resource_limit {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn requeue_ready_preserving(&self, id: u64, skips: u32) -> bool {
+        let Ok(Some(record)) = self.load_record(id) else {
+            return false;
+        };
+        if !record.submitted || record.state != TransferJobState::Queued {
+            return false;
+        }
+        if self
+            .inner
+            .live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&id)
+        {
+            return false;
+        }
+        let mut dispatch = self
+            .inner
+            .dispatch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if dispatch.ready.contains_key(&id) {
+            return true;
+        }
+        dispatch.ready.insert(id, DispatchReady { skips });
+        true
+    }
+
+    /// Release a durable claim whose worker thread could not be launched, restoring a still
+    /// submitted queued job without leaving it stuck in Running with no executor.
+    fn revert_claim_after_launch_failure(&self, id: u64, now: i64) -> bool {
+        let instance_id = self.inner.instance_id.clone();
+        let mut reverted = false;
+        let result = self.edit_record_with_retry(id, |record| {
+            if record.state != TransferJobState::Running || !record.submitted {
+                return Ok(false);
+            }
+            if record
+                .executor
+                .as_ref()
+                .map(|lease| lease.instance_id.as_str())
+                != Some(instance_id.as_str())
+            {
+                return Ok(false);
+            }
+            record.state = TransferJobState::Queued;
+            record.submitted = true;
+            record.reason = Some("waiting_capacity".into());
+            record.executor = None;
+            record.updated_at = now;
+            reverted = true;
+            Ok(true)
+        });
+        result.is_ok() && reverted
+    }
+
     /// Try to start as many ready jobs as bounded capacity and bottleneck rules allow. Selection
     /// is deterministic: effective priority (requested priority plus fairness aging), then oldest
     /// created_at, then lowest job id. Unrelated destinations can start while another bottleneck
     /// is occupied when a global slot remains.
+    ///
+    /// A candidate is reserved under the dispatch mutex before the durable claim is attempted; the
+    /// reservation counts against capacity until the claim succeeds or is released, and no slow
+    /// database I/O is performed while holding the dispatcher lock.
     fn dispatch_try_start(&self) {
         let now = runtime_now_secs();
+        let mut attempts = 0usize;
         loop {
-            let (candidate, record_data) = {
+            attempts = attempts.saturating_add(1);
+            if attempts > 64 {
+                break;
+            }
+            let (chosen, passed_over) = {
                 let mut dispatch = self
                     .inner
                     .dispatch
@@ -1694,14 +1932,15 @@ impl FileTransferService {
                 if self.inner.shutdown.load(Ordering::SeqCst) || dispatch.ready.is_empty() {
                     break;
                 }
-                if dispatch.running.len() >= dispatch.global_limit {
-                    // Still refresh fairness accounting below when a job exits; with full
-                    // capacity no new dispatch decision is made right now.
+                if dispatch.active_count() >= dispatch.global_limit {
                     break;
                 }
-                let mut candidates: Vec<(u64, FileTransferJobRecord, u32)> = Vec::new();
+                let mut candidates: Vec<DispatchCandidate> = Vec::new();
                 let mut remove_ids = Vec::new();
                 for (&id, ready) in &dispatch.ready {
+                    if dispatch.reserved.contains_key(&id) {
+                        continue;
+                    }
                     let record = match self.load_record(id) {
                         Ok(Some(record)) => record,
                         _ => {
@@ -1728,41 +1967,60 @@ impl FileTransferService {
                     if live_duplicate {
                         continue;
                     }
-                    candidates.push((id, record, ready.skips));
+                    let resources = effective_bottleneck_keys(&record);
+                    let base_priority = record.options.priority.min(MAX_PRIORITY);
+                    candidates.push(DispatchCandidate {
+                        id,
+                        record,
+                        skips: ready.skips,
+                        resources,
+                        base_priority,
+                    });
                 }
                 for id in remove_ids {
                     dispatch.ready.remove(&id);
                     dispatch.carry_skips.remove(&id);
                 }
                 candidates.sort_by(|left, right| {
-                    let left_priority = effective_priority_for(&left.1, left.2);
-                    let right_priority = effective_priority_for(&right.1, right.2);
+                    let left_priority = effective_priority_for(&left.record, left.skips);
+                    let right_priority = effective_priority_for(&right.record, right.skips);
                     right_priority
                         .cmp(&left_priority)
-                        .then_with(|| left.1.created_at.cmp(&right.1.created_at))
-                        .then_with(|| left.1.id.cmp(&right.1.id))
+                        .then_with(|| left.record.created_at.cmp(&right.record.created_at))
+                        .then_with(|| left.record.id.cmp(&right.record.id))
                 });
-                let mut chosen = None;
-                for (id, record, skips) in candidates {
-                    let resources = effective_bottleneck_keys(&record);
-                    if Self::dispatch_running_resources(&dispatch, &resources) {
-                        let resources_clone = resources.clone();
-                        chosen = Some((id, record, skips, resources_clone));
-                        break;
-                    }
-                }
-                let Some((id, record, skips, resources)) = chosen else {
+                let Some(chosen_index) = candidates.iter().position(|candidate| {
+                    Self::dispatch_running_resources(&dispatch, &candidate.resources)
+                }) else {
                     break;
                 };
-                // Remove chosen entry now so repeated loop starts cannot pick it twice. A job
-                // that gets its turn resets its accumulated fairness boost.
-                dispatch.ready.remove(&id);
-                dispatch.carry_skips.remove(&id);
-                let chosen_base = record.options.priority.min(MAX_PRIORITY);
-                (id, (record, resources, chosen_base, skips))
+                let chosen = candidates.remove(chosen_index);
+                // Qualifying skips: only lower-priority ready jobs that were eligible to run
+                // alongside this dispatch decision (capacity/resources free before reserving the
+                // chosen job) are passed over by it. Jobs blocked by another bottleneck or waiting
+                // for retry backoff are not aged by unrelated activity.
+                let passed_over: Vec<u64> = candidates
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.base_priority < chosen.base_priority
+                            && Self::dispatch_running_resources(&dispatch, &candidate.resources)
+                    })
+                    .map(|candidate| candidate.id)
+                    .collect();
+                dispatch.ready.remove(&chosen.id);
+                dispatch.carry_skips.remove(&chosen.id);
+                dispatch.reserved.insert(
+                    chosen.id,
+                    DispatchRunning {
+                        resources: chosen.resources.clone(),
+                        skips: chosen.skips,
+                    },
+                );
+                (chosen, passed_over)
             };
-            let (id, (record, resources, chosen_base, skips)) = (candidate, record_data);
-            match self.try_claim_queued_running(&record, now) {
+            let id = chosen.id;
+            call_dispatch_before_claim_hook_for_test(id);
+            match self.try_claim_queued_running(&chosen.record, now) {
                 Ok(Some(claimed)) => {
                     {
                         let mut dispatch = self
@@ -1770,60 +2028,82 @@ impl FileTransferService {
                             .dispatch
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
-                        dispatch.running.insert(
-                            id,
-                            DispatchRunning {
-                                resources: resources.clone(),
-                                skips,
-                            },
-                        );
-                        // Anti-starvation: only a job with strictly higher requested priority
-                        // passing over a lower-priority waiting job increases that job's aging
-                        // skips. Equal-priority jobs keep deterministic created_at/id order and
-                        // never ping-pong with each other.
-                        for (&ready_id, ready) in dispatch.ready.iter_mut() {
-                            if let Ok(Some(other)) = self.load_record(ready_id)
-                                && other.options.priority.min(MAX_PRIORITY) < chosen_base
-                            {
-                                ready.skips = ready.skips.saturating_add(1);
+                        let reserved = dispatch.reserved.remove(&id).unwrap_or(DispatchRunning {
+                            resources: chosen.resources.clone(),
+                            skips: chosen.skips,
+                        });
+                        dispatch.running.insert(id, reserved);
+                    }
+                    match self.spawn_worker_from_record(id, now, &claimed) {
+                        Ok(()) => {
+                            if !passed_over.is_empty() {
+                                let mut dispatch = self
+                                    .inner
+                                    .dispatch
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                for passed_id in passed_over {
+                                    if let Some(ready) = dispatch.ready.get_mut(&passed_id) {
+                                        ready.skips = ready.skips.saturating_add(1);
+                                    }
+                                }
                             }
+                            continue;
+                        }
+                        Err(_error) => {
+                            let reverted = self.revert_claim_after_launch_failure(id, now);
+                            {
+                                let mut dispatch = self
+                                    .inner
+                                    .dispatch
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                dispatch.running.remove(&id);
+                            }
+                            if reverted && self.requeue_ready_preserving(id, chosen.skips) {
+                                // Give a still-eligible job another turn; the attempt cap above
+                                // bounds a persistent launch failure without leaking a slot.
+                                continue;
+                            }
+                            break;
                         }
                     }
-                    if let Err(_error) = self.spawn_worker_from_record(id, now, &claimed) {
+                }
+                Ok(None) | Err(_) => {
+                    {
                         let mut dispatch = self
                             .inner
                             .dispatch
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
-                        dispatch.running.remove(&id);
+                        dispatch.reserved.remove(&id);
                     }
-                }
-                _ => {
-                    let mut dispatch = self
-                        .inner
-                        .dispatch
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    dispatch.carry_skips.remove(&id);
+                    // The job may still be submitted/eligible after a concurrent revision edit or
+                    // transient claim failure; give it another turn with its accumulated skips.
+                    if self.requeue_ready_preserving(id, chosen.skips) {
+                        continue;
+                    }
+                    break;
                 }
             }
         }
-        // Wake the single retry timer thread if any ready job waits on backoff; it computes the
-        // nearest due time and dispatches when it expires.
-        let has_retry_wait = {
+        // Wake the single retry timer thread if any ready job waits on backoff; compute ready ids
+        // under the lock and read records outside it to avoid holding the dispatcher across I/O.
+        let ready_ids: Vec<u64> = {
             let dispatch = self
                 .inner
                 .dispatch
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            dispatch.ready.keys().any(|id| {
-                self.load_record(*id)
-                    .ok()
-                    .flatten()
-                    .and_then(|record| record.retry_ready_at)
-                    .is_some()
-            })
+            dispatch.ready.keys().copied().collect()
         };
+        let has_retry_wait = ready_ids.iter().any(|id| {
+            self.load_record(*id)
+                .ok()
+                .flatten()
+                .and_then(|record| record.retry_ready_at)
+                .is_some()
+        });
         if has_retry_wait {
             self.ensure_dispatch_timer();
         }
@@ -1838,15 +2118,31 @@ impl FileTransferService {
         std::thread::spawn(move || dispatch_timer_loop(weak));
     }
 
-    /// True when a ready job that ranks ahead of the running job is blocked by this job's slot or
-    /// bottleneck. Called only at verified file boundaries, never during publication/cleanup.
+    /// True when a ready job that ranks ahead of the running job is blocked specifically by this
+    /// running job's slot or bottleneck, so yielding here will actually let it start. Called only
+    /// at verified file boundaries, never during publication/cleanup.
     fn should_yield_for_higher_priority(&self, running_id: u64) -> bool {
+        self.inner
+            .metrics
+            .boundary_checks
+            .fetch_add(1, Ordering::Relaxed);
+        {
+            let dispatch = self
+                .inner
+                .dispatch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if dispatch.ready.is_empty() || !dispatch.running.contains_key(&running_id) {
+                return false;
+            }
+        }
         let Ok(Some(current_record)) = self.load_record(running_id) else {
             return false;
         };
         if current_record.state != TransferJobState::Running || !current_record.submitted {
             return false;
         }
+        let now = runtime_now_secs();
         let dispatch = self
             .inner
             .dispatch
@@ -1856,8 +2152,8 @@ impl FileTransferService {
             return false;
         };
         let current_priority = effective_priority_for(&current_record, current_slot.skips);
-        for &ready_id in dispatch.ready.keys() {
-            if ready_id == running_id {
+        for (&ready_id, ready) in &dispatch.ready {
+            if ready_id == running_id || dispatch.reserved.contains_key(&ready_id) {
                 continue;
             }
             let Ok(Some(record)) = self.load_record(ready_id) else {
@@ -1866,34 +2162,20 @@ impl FileTransferService {
             if !record.submitted || record.state != TransferJobState::Queued {
                 continue;
             }
-            if record
-                .retry_ready_at
-                .is_some_and(|due| due > runtime_now_secs())
-            {
+            if record.retry_ready_at.is_some_and(|due| due > now) {
                 continue;
             }
             let resources = effective_bottleneck_keys(&record);
-            let blocked_by_current = dispatch.running.len() >= dispatch.global_limit
-                || resources.iter().any(|resource| {
-                    if !current_slot.resources.contains(resource) {
-                        return false;
-                    }
-                    let count = dispatch
-                        .running
-                        .values()
-                        .filter(|slot| slot.resources.contains(resource))
-                        .count();
-                    count >= dispatch.resource_limit
-                });
-            if !blocked_by_current {
+            // If it fits right now, capacity is not blocked by this running job; the dispatcher
+            // will start it without preempting.
+            if Self::dispatch_running_resources(&dispatch, &resources) {
                 continue;
             }
-            let skips = dispatch
-                .ready
-                .get(&ready_id)
-                .map(|entry| entry.skips)
-                .unwrap_or(0);
-            let candidate_priority = effective_priority_for(&record, skips);
+            // Only yield when releasing this running job alone would let the candidate run.
+            if !Self::dispatch_would_unblock_without(&dispatch, running_id, &resources) {
+                continue;
+            }
+            let candidate_priority = effective_priority_for(&record, ready.skips);
             let ahead = candidate_priority > current_priority
                 || (candidate_priority == current_priority
                     && (record.created_at < current_record.created_at
@@ -1921,24 +2203,73 @@ impl FileTransferService {
             yielded = true;
             Ok(true)
         })?;
+        if yielded {
+            self.inner.metrics.yields.fetch_add(1, Ordering::Relaxed);
+            emit_transfer_event_for_test("yield", id);
+        }
         Ok(yielded)
     }
 
+    fn load_record_control_snapshot(
+        &self,
+        id: u64,
+    ) -> Result<Option<(TransferJobState, u64)>, TransferError> {
+        let row: Option<(String, i64)> = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT state, record_revision FROM file_transfer_jobs WHERE id = ?1 AND profile_id = ?2",
+                rusqlite::params![id as i64, self.inner.profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)
+        })?;
+        let Some((state, revision)) = row else {
+            return Ok(None);
+        };
+        let state = match state.as_str() {
+            "queued" => TransferJobState::Queued,
+            "running" => TransferJobState::Running,
+            "paused" => TransferJobState::Paused,
+            "stopping" => TransferJobState::Stopping,
+            "stopped" => TransferJobState::Stopped,
+            "partial" => TransferJobState::Partial,
+            "completed" => TransferJobState::Completed,
+            "failed" => TransferJobState::Failed,
+            _ => {
+                return Err(TransferError::new(
+                    "transfer_storage_corrupt",
+                    "Stored transfer job state is invalid.",
+                ));
+            }
+        };
+        Ok(Some((state, revision.max(0) as u64)))
+    }
+
     /// Persist requested-vs-effective settings at a verified file boundary (no interruption of
-    /// publication, rollback or cleanup).
-    fn apply_boundary_settings(&self, id: u64, now: i64) {
-        let _ = self.edit_record_with_retry(id, |record| {
-            if record.state != TransferJobState::Running || !record.submitted {
+    /// publication, rollback or cleanup). The common path performs one cheap primary-key control
+    /// query and decodes no JSON when no record edit changed the revision since the worker loaded
+    /// its record; a real priority edit still loads/applies the full record once.
+    fn apply_boundary_settings(&self, record: &mut FileTransferJobRecord, now: i64) {
+        let Ok(Some((state, revision))) = self.load_record_control_snapshot(record.id) else {
+            return;
+        };
+        if state != TransferJobState::Running || revision == record.revision {
+            return;
+        }
+        if let Ok(updated) = self.edit_record_with_retry(record.id, |current| {
+            if current.state != TransferJobState::Running || !current.submitted {
                 return Ok(false);
             }
-            let requested_priority = record.options.priority.min(MAX_PRIORITY);
-            if record.effective.priority == Some(requested_priority) {
+            let requested_priority = current.options.priority.min(MAX_PRIORITY);
+            if current.effective.priority == Some(requested_priority) {
                 return Ok(false);
             }
-            record.effective.priority = Some(requested_priority);
-            record.updated_at = now;
+            current.effective.priority = Some(requested_priority);
+            current.updated_at = now;
             Ok(true)
-        });
+        }) {
+            *record = updated;
+        }
     }
 
     #[doc(hidden)]
@@ -1996,6 +2327,14 @@ impl FileTransferService {
                 .map_err(map_sql_error)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_error)
         })?;
+        self.inner
+            .metrics
+            .item_rows_decoded
+            .fetch_add(rows.len() as u64, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .item_loads
+            .fetch_add(1, Ordering::Relaxed);
         let mut items = Vec::new();
         for row in rows {
             let state = match row.7.as_str() {
@@ -2073,7 +2412,32 @@ impl FileTransferService {
     }
 
     fn queue_reason_for(&self, job: &FileTransferJob) -> Option<String> {
-        let record = &job.record;
+        self.queue_reason_for_record(&job.record)
+    }
+
+    fn running_file_bytes(&self, job_id: u64) -> u64 {
+        if let Ok(progress) = self.inner.progress.lock()
+            && let Some(live) = progress.get(&job_id)
+            && live.current_file_size > 0
+        {
+            return live.current_file_size;
+        }
+        self.inner
+            .store
+            .database()
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(MAX(size_bytes), 0) FROM file_transfer_items WHERE job_id = ?1 AND state = 'running' AND item_kind = 'file'",
+                    rusqlite::params![job_id as i64],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_sql_error)
+            })
+            .map(|value| value.max(0) as u64)
+            .unwrap_or(0)
+    }
+
+    fn queue_reason_for_record(&self, record: &FileTransferJobRecord) -> Option<String> {
         if record.state == TransferJobState::Queued && !record.submitted {
             return Some("planned".into());
         }
@@ -2129,13 +2493,7 @@ impl FileTransferService {
         }
         let mut largest_running_file = 0u64;
         for running_id in blocking {
-            if let Ok(items) = self.load_items(running_id) {
-                for item in items {
-                    if item.state == TransferItemState::Running {
-                        largest_running_file = largest_running_file.max(item.size_bytes);
-                    }
-                }
-            }
+            largest_running_file = largest_running_file.max(self.running_file_bytes(running_id));
         }
         if largest_running_file >= LARGE_FILE_BOUNDARY_NOTICE_BYTES {
             return Some(format!("waiting_large_file:{largest_running_file}"));
@@ -2143,10 +2501,160 @@ impl FileTransferService {
         Some(format!("waiting_bottleneck:{}", resources.join(",")))
     }
 
+    fn load_item_summary_counts(
+        &self,
+        job_id: u64,
+    ) -> Result<(u64, u64, u64, u64, u64, u64), TransferError> {
+        let row: (i64, i64, i64, i64, i64, i64) = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT \
+                   COALESCE(SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'skipped' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state = 'not_run' THEN 1 ELSE 0 END), 0), \
+                   COALESCE(SUM(CASE WHEN state IN ('succeeded','published') AND item_kind = 'file' THEN size_bytes ELSE 0 END), 0), \
+                   COALESCE(MAX(CASE WHEN state = 'running' AND item_kind = 'file' THEN size_bytes ELSE 0 END), 0) \
+                 FROM file_transfer_items WHERE job_id = ?1",
+                rusqlite::params![job_id as i64],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .map_err(map_sql_error)
+        })?;
+        Ok((
+            row.0.max(0) as u64,
+            row.1.max(0) as u64,
+            row.2.max(0) as u64,
+            row.3.max(0) as u64,
+            row.4.max(0) as u64,
+            row.5.max(0) as u64,
+        ))
+    }
+
+    fn assemble_summary(
+        &self,
+        record: FileTransferJobRecord,
+    ) -> Result<FileTransferJobSummary, TransferError> {
+        self.inner
+            .metrics
+            .job_summary_loads
+            .fetch_add(1, Ordering::Relaxed);
+        let (succeeded, skipped, failed, not_run, mut bytes_done, mut running_file_bytes) =
+            self.load_item_summary_counts(record.id)?;
+        if let Ok(progress) = self.inner.progress.lock()
+            && let Some(live) = progress.get(&record.id)
+        {
+            bytes_done = bytes_done.max(live.bytes_done);
+            running_file_bytes = running_file_bytes.max(live.current_file_size);
+        }
+        let queue_reason = self.queue_reason_for_record(&record);
+        Ok(FileTransferJobSummary {
+            record,
+            bytes_done,
+            succeeded_items: succeeded,
+            skipped_items: skipped,
+            failed_items: failed,
+            not_run_items: not_run,
+            queue_reason,
+            running_file_bytes,
+        })
+    }
+
+    /// Cheap ordered identity/revision/state index for UI refresh; no item rows are decoded.
+    pub fn list_job_summary_index(
+        &self,
+        auth: &RoutingAuthorization,
+    ) -> Result<Vec<FileTransferJobSummaryIndexEntry>, TransferError> {
+        Self::require_owner(auth)?;
+        self.inner
+            .metrics
+            .job_list_calls
+            .fetch_add(1, Ordering::Relaxed);
+        let rows: Vec<(i64, i64, String)> = self.inner.store.database().read(|conn| {
+            let mut statement = conn
+                .prepare("SELECT id, record_revision, state FROM file_transfer_jobs WHERE profile_id = ?1 ORDER BY priority DESC, created_at ASC, id ASC")
+                .map_err(map_sql_error)?;
+            let rows = statement
+                .query_map([&self.inner.profile_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .map_err(map_sql_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_error)
+        })?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for (id, revision, state_code) in rows {
+            let state = match state_code.as_str() {
+                "queued" => TransferJobState::Queued,
+                "running" => TransferJobState::Running,
+                "paused" => TransferJobState::Paused,
+                "stopping" => TransferJobState::Stopping,
+                "stopped" => TransferJobState::Stopped,
+                "partial" => TransferJobState::Partial,
+                "completed" => TransferJobState::Completed,
+                "failed" => TransferJobState::Failed,
+                _ => {
+                    return Err(TransferError::new(
+                        "transfer_storage_corrupt",
+                        "Stored transfer job state is invalid.",
+                    ));
+                }
+            };
+            entries.push(FileTransferJobSummaryIndexEntry {
+                id: id.max(0) as u64,
+                revision: revision.max(0) as u64,
+                state,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Load one exact summary (record + SQL-aggregated counts + live overlay) without decoding
+    /// every item row into Rust.
+    pub fn get_job_summary(
+        &self,
+        auth: &RoutingAuthorization,
+        id: u64,
+    ) -> Result<Option<FileTransferJobSummary>, TransferError> {
+        Self::require_owner(auth)?;
+        match self.load_record(id)? {
+            None => Ok(None),
+            Some(record) => Ok(Some(self.assemble_summary(record)?)),
+        }
+    }
+
+    /// Full summary list using the lightweight index and per-job aggregate summaries.
+    pub fn list_job_summaries(
+        &self,
+        auth: &RoutingAuthorization,
+    ) -> Result<Vec<FileTransferJobSummary>, TransferError> {
+        let index = self.list_job_summary_index(auth)?;
+        let mut summaries = Vec::with_capacity(index.len());
+        for entry in index {
+            if let Some(record) = self.load_record(entry.id)? {
+                summaries.push(self.assemble_summary(record)?);
+            }
+        }
+        Ok(summaries)
+    }
+
     fn load_job_internal(&self, id: u64) -> Result<Option<FileTransferJob>, TransferError> {
         match self.load_record(id)? {
             None => Ok(None),
-            Some(record) => Ok(Some(self.assemble_job(record)?)),
+            Some(record) => {
+                self.inner
+                    .metrics
+                    .full_job_loads
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(Some(self.assemble_job(record)?))
+            }
         }
     }
 
@@ -2594,6 +3102,12 @@ impl FileTransferService {
         now: i64,
         record: &FileTransferJobRecord,
     ) -> Result<(), TransferError> {
+        if should_fail_worker_launch_for_test(id) {
+            return Err(TransferError::new(
+                "transfer_state_changed",
+                "Simulated worker launch failure.",
+            ));
+        }
         let inner = self.inner.clone();
         let cancel = CancelToken::new();
         let stop_requested = Arc::new(AtomicBool::new(false));
@@ -2614,6 +3128,11 @@ impl FileTransferService {
             }
             map.insert(id, live.clone());
         }
+        self.inner
+            .metrics
+            .worker_starts
+            .fetch_add(1, Ordering::Relaxed);
+        emit_transfer_event_for_test("worker_start", id);
         let thread_cancel = cancel.clone();
         let thread_stop = stop_requested.clone();
         let thread_rate = rate_control.clone();
@@ -2694,6 +3213,10 @@ impl FileTransferService {
                 map.remove(&id);
             }
             drop(map);
+            // Emit exit before dispatching the next job so concurrency observers see the slot
+            // released before a successor's worker_start event.
+            emit_transfer_event_for_test("worker_exit", id);
+            service.notify_completion();
             if enqueue {
                 service.enqueue_ready(id);
                 service.dispatch_try_start();
@@ -3177,6 +3700,48 @@ impl FileTransferService {
     /// finished, so a long-running/queued job never blocks past the deadline. A timeout returns
     /// the current snapshot (callers can inspect the job by id); it never proves failure or
     /// cancellation.
+    fn notify_completion(&self) {
+        let mut epoch = self
+            .inner
+            .completion_epoch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *epoch = epoch.wrapping_add(1);
+        self.inner.completion_cv.notify_all();
+    }
+
+    fn load_wait_state(&self, id: u64) -> Result<Option<(TransferJobState, bool)>, TransferError> {
+        let row: Option<(String, i64)> = self.inner.store.database().read(|conn| {
+            conn.query_row(
+                "SELECT state, COALESCE(json_extract(record_json, '$.submitted'), 0) FROM file_transfer_jobs WHERE id = ?1 AND profile_id = ?2",
+                rusqlite::params![id as i64, self.inner.profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)
+        })?;
+        let Some((state, submitted)) = row else {
+            return Ok(None);
+        };
+        let state = match state.as_str() {
+            "queued" => TransferJobState::Queued,
+            "running" => TransferJobState::Running,
+            "paused" => TransferJobState::Paused,
+            "stopping" => TransferJobState::Stopping,
+            "stopped" => TransferJobState::Stopped,
+            "partial" => TransferJobState::Partial,
+            "completed" => TransferJobState::Completed,
+            "failed" => TransferJobState::Failed,
+            _ => {
+                return Err(TransferError::new(
+                    "transfer_storage_corrupt",
+                    "Stored transfer job state is invalid.",
+                ));
+            }
+        };
+        Ok(Some((state, submitted != 0)))
+    }
+
     pub fn wait_for_job(&self, id: u64) -> Result<FileTransferJob, TransferError> {
         match self.wait_for_job_timeout(id, std::time::Duration::from_secs(120))? {
             TransferWaitOutcome::Finished(job) => Ok(job),
@@ -3192,6 +3757,11 @@ impl FileTransferService {
     ) -> Result<TransferWaitOutcome, TransferError> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
+            let observed_epoch = *self
+                .inner
+                .completion_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             let live = {
                 let map = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
                 map.get(&id).cloned()
@@ -3206,38 +3776,66 @@ impl FileTransferService {
                     let _ = handle.join();
                 }
             }
-            let job = self.load_job_internal(id)?.ok_or_else(|| {
-                TransferError::new("transfer_job_not_found", "Transfer job was not found.")
-            })?;
+            self.inner
+                .metrics
+                .wait_poll_reads
+                .fetch_add(1, Ordering::Relaxed);
+            let Some((state, submitted)) = self.load_wait_state(id)? else {
+                return Err(TransferError::new(
+                    "transfer_job_not_found",
+                    "Transfer job was not found.",
+                ));
+            };
             let has_live = self
                 .inner
                 .live
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains_key(&id);
-            let crashed = self.inner.crashed.load(std::sync::atomic::Ordering::SeqCst);
+            let crashed = self.inner.crashed.load(Ordering::SeqCst);
             let finished = if crashed {
                 !has_live
             } else if !has_live {
-                job.record.state.is_terminal()
-                    || job.record.state == TransferJobState::Paused
-                    || (job.record.state == TransferJobState::Queued && !job.record.submitted)
+                state.is_terminal()
+                    || state == TransferJobState::Paused
+                    || (state == TransferJobState::Queued && !submitted)
             } else {
                 false
             };
             if finished {
+                let job = self.load_job_internal(id)?.ok_or_else(|| {
+                    TransferError::new("transfer_job_not_found", "Transfer job was not found.")
+                })?;
                 return Ok(TransferWaitOutcome::Finished(job));
             }
-            if std::time::Instant::now() >= deadline {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let job = self.load_job_internal(id)?.ok_or_else(|| {
+                    TransferError::new("transfer_job_not_found", "Transfer job was not found.")
+                })?;
                 let still_active = has_live
                     || matches!(
-                        job.record.state,
+                        state,
                         TransferJobState::Running | TransferJobState::Stopping
                     )
-                    || (job.record.state == TransferJobState::Queued && job.record.submitted);
+                    || (state == TransferJobState::Queued && submitted);
                 return Ok(TransferWaitOutcome::TimedOut { job, still_active });
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            // In-process completions notify the condvar immediately; another service instance
+            // has no in-process notification, so bound the wait to a short cross-instance poll.
+            let wait_for = (deadline - now).min(std::time::Duration::from_millis(50));
+            let guard = self
+                .inner
+                .completion_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if *guard == observed_epoch {
+                let _ = self
+                    .inner
+                    .completion_cv
+                    .wait_timeout(guard, wait_for)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
         }
     }
 
@@ -3284,6 +3882,62 @@ impl FileTransferService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+    }
+
+    /// Reset doc-hidden transfer operational counters.
+    #[doc(hidden)]
+    pub fn reset_metrics_for_test(&self) {
+        self.inner.store.database().reset_metrics_for_test();
+        self.inner
+            .metrics
+            .job_records_decoded
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .item_rows_decoded
+            .store(0, Ordering::Relaxed);
+        self.inner.metrics.item_loads.store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .full_job_loads
+            .store(0, Ordering::Relaxed);
+        self.inner.metrics.worker_starts.store(0, Ordering::Relaxed);
+        self.inner.metrics.yields.store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .boundary_checks
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .job_list_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .job_summary_loads
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .metrics
+            .wait_poll_reads
+            .store(0, Ordering::Relaxed);
+    }
+
+    /// Snapshot doc-hidden transfer operational counters plus the shared SQLite counters.
+    #[doc(hidden)]
+    pub fn metrics_for_test(&self) -> TransferOperationMetrics {
+        let m = &self.inner.metrics;
+        TransferOperationMetrics {
+            db: self.inner.store.database().metrics_for_test(),
+            job_records_decoded: m.job_records_decoded.load(Ordering::Relaxed),
+            item_rows_decoded: m.item_rows_decoded.load(Ordering::Relaxed),
+            item_loads: m.item_loads.load(Ordering::Relaxed),
+            full_job_loads: m.full_job_loads.load(Ordering::Relaxed),
+            worker_starts: m.worker_starts.load(Ordering::Relaxed),
+            yields: m.yields.load(Ordering::Relaxed),
+            boundary_checks: m.boundary_checks.load(Ordering::Relaxed),
+            job_list_calls: m.job_list_calls.load(Ordering::Relaxed),
+            job_summary_loads: m.job_summary_loads.load(Ordering::Relaxed),
+            wait_poll_reads: m.wait_poll_reads.load(Ordering::Relaxed),
+        }
     }
 
     pub fn live_progress(&self, id: u64) -> Option<(f32, String)> {
@@ -3984,7 +4638,7 @@ fn run_worker(
                 return Ok(());
             }
             if items[index].state == TransferItemState::Queued {
-                service.apply_boundary_settings(job_id, now_secs());
+                service.apply_boundary_settings(&mut record, now_secs());
                 if service.should_yield_for_higher_priority(job_id)
                     && service.yield_running_job(job_id, now_secs())?
                 {
@@ -4070,6 +4724,11 @@ fn run_worker(
                 now,
             );
             match outcome {
+                ItemExecution::SucceededPersisted => {
+                    if item.kind == "file" {
+                        completed_bytes = completed_bytes.saturating_add(item.size_bytes);
+                    }
+                }
                 ItemExecution::Succeeded => {
                     item.state = TransferItemState::Succeeded;
                     item.error_code = None;
@@ -4398,6 +5057,9 @@ struct ItemFailure {
 
 enum ItemExecution {
     Succeeded,
+    /// The item reached its durable terminal success state inside the execution helper; the
+    /// outer loop must update its in-memory bookkeeping without issuing a duplicate write.
+    SucceededPersisted,
     Skipped,
     Paused,
     Cancelled,
@@ -4417,7 +5079,7 @@ fn record_live_progress(
     entry.bytes_done = entry.bytes_done.max(completed_bytes);
     entry.files_done = entry.files_done.max(completed_bytes);
     entry.current_file = current.to_string_lossy().to_string();
-    let _ = item;
+    entry.current_file_size = item.size_bytes;
 }
 
 fn update_inner_progress(inner: &Arc<Inner>, job_id: u64, fraction: f32, current: String) {
@@ -5206,7 +5868,7 @@ fn execute_file(
                 service
                     .persist_item(item)
                     .map_err(|error| CoreError::Invalid(error.to_string()))?;
-                return Ok(ItemExecution::Succeeded);
+                return Ok(ItemExecution::SucceededPersisted);
             }
             SameVolumeMove::CrossDevice => {
                 item.published = false;
@@ -5253,9 +5915,15 @@ fn execute_file(
     item.state = TransferItemState::Running;
     item.published = false;
     item.updated_at = now;
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    if top_level_single {
+        // The common copy/append path was already persisted in Running/staging by the outer
+        // loop immediately before execute_item; only a same-volume-move CrossDevice fallback
+        // changed the persisted phase to `none` and needs this second durable intent write.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    }
+    let current_item_size = item.size_bytes;
     let mut progress_cb = |progress: &Progress| {
         let mut map = inner.progress.lock().unwrap_or_else(|p| p.into_inner());
         let entry = map.entry(record.id).or_default();
@@ -5263,6 +5931,7 @@ fn execute_file(
             .bytes_done
             .max(completed_bytes.saturating_add(progress.bytes_done));
         entry.current_file = progress.current.to_string_lossy().to_string();
+        entry.current_file_size = current_item_size;
     };
     let mut progress_opt: Option<&mut dyn FnMut(&Progress)> = Some(&mut progress_cb);
     let mut warnings = Vec::new();
@@ -5352,18 +6021,33 @@ fn execute_file(
         item.warnings.push(warning);
     }
     item.updated_at = now;
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    let published_had_backup = item.backup_path.is_some();
+    if published_had_backup {
+        // When a previous destination was moved to backup, persist the published marker before
+        // removing that proven backup so a crash in between still recovers from `published`.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+    }
     cleanup_proven_backup(item);
-    service
-        .persist_item(item)
-        .map_err(|error| CoreError::Invalid(error.to_string()))?;
 
     if record.kind == TransferKind::Copy || item.source_path != item.source_root {
         item.published = record.kind == TransferKind::Copy;
         item.source_removed = false;
-        return Ok(ItemExecution::Succeeded);
+        item.state = TransferItemState::Succeeded;
+        item.error_code = None;
+        item.error_message = None;
+        item.next_attempt_at = 0;
+        item.updated_at = now;
+        // For copy-like publication without a backup this single write records both the
+        // published marker/metadata and terminal success (crash before it still recovers from
+        // the durable `publishing` phase). With a backup the published marker above is already
+        // durable, so a crash between them recovers the published result and cleans any leftover
+        // backup idempotently.
+        service
+            .persist_item(item)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+        return Ok(ItemExecution::SucceededPersisted);
     }
     // Top-level cross-device move: publication is durably confirmed before source cleanup.
     item.state = TransferItemState::Published;
@@ -5372,10 +6056,21 @@ fn execute_file(
         .map_err(|error| CoreError::Invalid(error.to_string()))?;
     let execution = remove_source_after_publish(service, record, item, cancel, options, now)?;
     cleanup_proven_backup(item);
+    if matches!(execution, ItemExecution::Succeeded) {
+        item.state = TransferItemState::Succeeded;
+        item.error_code = None;
+        item.error_message = None;
+        item.next_attempt_at = 0;
+        item.updated_at = now;
+    }
     service
         .persist_item(item)
         .map_err(|error| CoreError::Invalid(error.to_string()))?;
-    Ok(execution)
+    if matches!(execution, ItemExecution::Succeeded) {
+        Ok(ItemExecution::SucceededPersisted)
+    } else {
+        Ok(execution)
+    }
 }
 
 fn copied_bytes(stage: &Path, target: &Path) -> u64 {
@@ -5861,6 +6556,84 @@ fn maybe_delay_planning(source: &Path, cancel: &CancelToken) -> CoreResult<()> {
         }
     }
     cancel.check()
+}
+
+#[doc(hidden)]
+pub type TransferEventHook = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+fn transfer_event_hook() -> &'static Mutex<Option<TransferEventHook>> {
+    static HOOK: std::sync::OnceLock<Mutex<Option<TransferEventHook>>> = std::sync::OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+/// Test-only observer for transfer lifecycle events (`worker_start`, `yield`, `worker_exit`).
+#[doc(hidden)]
+pub fn set_transfer_event_hook_for_test(hook: Option<TransferEventHook>) {
+    *transfer_event_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+fn emit_transfer_event_for_test(event: &str, job_id: u64) {
+    let hook = transfer_event_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(event, job_id);
+    }
+}
+
+#[doc(hidden)]
+pub type DispatchBeforeClaimHook = Arc<dyn Fn(u64) + Send + Sync>;
+
+fn dispatch_before_claim_hook() -> &'static Mutex<Option<DispatchBeforeClaimHook>> {
+    static HOOK: std::sync::OnceLock<Mutex<Option<DispatchBeforeClaimHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+/// Test-only barrier reached after a dispatch slot is reserved but before the durable claim.
+#[doc(hidden)]
+pub fn set_dispatch_before_claim_hook_for_test(hook: Option<DispatchBeforeClaimHook>) {
+    *dispatch_before_claim_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+fn call_dispatch_before_claim_hook_for_test(job_id: u64) {
+    let hook = dispatch_before_claim_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(job_id);
+    }
+}
+
+#[doc(hidden)]
+pub type WorkerLaunchFailureHook = Arc<dyn Fn(u64) -> bool + Send + Sync>;
+
+fn worker_launch_failure_hook() -> &'static Mutex<Option<WorkerLaunchFailureHook>> {
+    static HOOK: std::sync::OnceLock<Mutex<Option<WorkerLaunchFailureHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+/// Test-only injection of a worker-thread launch failure for a selected job id.
+#[doc(hidden)]
+pub fn set_worker_launch_failure_hook_for_test(hook: Option<WorkerLaunchFailureHook>) {
+    *worker_launch_failure_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = hook;
+}
+
+fn should_fail_worker_launch_for_test(job_id: u64) -> bool {
+    let hook = worker_launch_failure_hook()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    hook.is_some_and(|hook| hook(job_id))
 }
 
 #[doc(hidden)]

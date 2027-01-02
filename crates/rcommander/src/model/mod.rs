@@ -622,8 +622,15 @@ pub struct Model {
     pub transfers: Vec<OpHandle>,
     /// Durable file-transfer queue service (schema v20) shared by foreground, background and API.
     pub file_transfer_service: Option<rc_runtime::file_transfers::FileTransferService>,
-    /// Latest persisted file-transfer job snapshots for the manager window.
+    /// Latest lightweight file-transfer job summaries for list/manager refresh.
+    pub file_transfer_summaries: Vec<rc_runtime::file_transfers::FileTransferJobSummary>,
+    /// On-demand full job details (exception panels and user-expanded drill-down only).
     pub file_transfer_jobs: Vec<rc_runtime::file_transfers::FileTransferJob>,
+    /// Job ids whose full detail rows the user chose to expand in the manager.
+    pub(crate) transfer_detail_expanded: std::collections::BTreeSet<u64>,
+    /// Session-started jobs whose detail stays available until dismissed (preserves the old
+    /// foreground/background review contract without loading boot history trees).
+    pub(crate) transfer_detail_retained: std::collections::BTreeSet<u64>,
     /// Terminal jobs already reported on the status line.
     pub reported_transfer_jobs: std::collections::BTreeSet<u64>,
     /// Terminal jobs dismissed from the manager window (durable evidence is kept in SQLite).
@@ -1245,7 +1252,10 @@ impl Model {
             tree_view: false,
             transfers: Vec::new(),
             file_transfer_service: None,
+            file_transfer_summaries: Vec::new(),
             file_transfer_jobs: Vec::new(),
+            transfer_detail_expanded: std::collections::BTreeSet::new(),
+            transfer_detail_retained: std::collections::BTreeSet::new(),
             reported_transfer_jobs: std::collections::BTreeSet::new(),
             dismissed_transfer_jobs: std::collections::BTreeSet::new(),
             last_transfer_poll: None,

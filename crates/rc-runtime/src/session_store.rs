@@ -22,7 +22,8 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// File name of the shared local database inside one RCommander profile directory.
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
@@ -1898,6 +1899,26 @@ ALTER TABLE file_transfer_items ADD COLUMN cleanup_claim_path TEXT;
     },
 ];
 
+/// Optional, doc-hidden operational counters used by disposable transfer benchmarks and focused
+/// tests. The fields are plain relaxed atomics; no paths or user data are recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DbOperationMetrics {
+    pub reads: u64,
+    pub writes: u64,
+    pub commits: u64,
+    pub read_lock_wait_ns: u64,
+    pub write_lock_wait_ns: u64,
+}
+
+#[derive(Default)]
+struct DbMetricCounters {
+    reads: AtomicU64,
+    writes: AtomicU64,
+    commits: AtomicU64,
+    read_lock_wait_ns: AtomicU64,
+    write_lock_wait_ns: AtomicU64,
+}
+
 /// SQLite connection wrapper for the shared local session database.
 ///
 /// All methods are synchronous, quick and bounded; callers that have a long UI turn should call
@@ -1908,6 +1929,7 @@ pub struct SessionDatabase {
     path: PathBuf,
     connection: Mutex<Connection>,
     fault: Mutex<Option<StorageFault>>,
+    metrics: DbMetricCounters,
 }
 
 impl SessionDatabase {
@@ -2035,6 +2057,7 @@ impl SessionDatabase {
             path: path.to_path_buf(),
             connection: Mutex::new(connection),
             fault: Mutex::new(options.fault.clone()),
+            metrics: DbMetricCounters::default(),
         };
         database.initialize_or_migrate(options.fault.as_ref())?;
         Ok(database)
@@ -2147,10 +2170,15 @@ impl SessionDatabase {
         &self,
         action: impl FnOnce(&Connection) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
+        let started = Instant::now();
         let connection = self
             .connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.metrics
+            .read_lock_wait_ns
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.metrics.reads.fetch_add(1, Ordering::Relaxed);
         action(&connection)
     }
 
@@ -2173,9 +2201,14 @@ impl SessionDatabase {
             .connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let started = Instant::now();
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
+        self.metrics
+            .write_lock_wait_ns
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.metrics.writes.fetch_add(1, Ordering::Relaxed);
         let result = action(&transaction)?;
         match fault {
             Some(StorageFault::DiskFullOnCommit) => {
@@ -2190,7 +2223,32 @@ impl SessionDatabase {
                     "simulated lock contention before commit".into(),
                 ))
             }
-            _ => transaction.commit().map_err(map_sql_error).map(|()| result),
+            _ => transaction.commit().map_err(map_sql_error).map(|()| {
+                self.metrics.commits.fetch_add(1, Ordering::Relaxed);
+                result
+            }),
+        }
+    }
+
+    /// Reset the doc-hidden operational counters.
+    #[doc(hidden)]
+    pub fn reset_metrics_for_test(&self) {
+        self.metrics.reads.store(0, Ordering::Relaxed);
+        self.metrics.writes.store(0, Ordering::Relaxed);
+        self.metrics.commits.store(0, Ordering::Relaxed);
+        self.metrics.read_lock_wait_ns.store(0, Ordering::Relaxed);
+        self.metrics.write_lock_wait_ns.store(0, Ordering::Relaxed);
+    }
+
+    /// Snapshot the doc-hidden operational counters.
+    #[doc(hidden)]
+    pub fn metrics_for_test(&self) -> DbOperationMetrics {
+        DbOperationMetrics {
+            reads: self.metrics.reads.load(Ordering::Relaxed),
+            writes: self.metrics.writes.load(Ordering::Relaxed),
+            commits: self.metrics.commits.load(Ordering::Relaxed),
+            read_lock_wait_ns: self.metrics.read_lock_wait_ns.load(Ordering::Relaxed),
+            write_lock_wait_ns: self.metrics.write_lock_wait_ns.load(Ordering::Relaxed),
         }
     }
 }

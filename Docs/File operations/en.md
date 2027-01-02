@@ -22,7 +22,13 @@ the target panel — you can type another path. Options in the dialog:
   separately. The transfer manager explains why a job waits (retry backoff, busy volume,
   capacity slot or a large file finishing its safe unit of work). Unknown device topology is
   treated conservatively as one shared bottleneck; equal effective priorities run in creation
-  order and aging (one priority level per two higher-priority dispatches) prevents starvation.
+  order. Aging raises a waiting job by one level per two qualifying skips: the waiting job must
+  itself be submitted, retry-due and fit available capacity, while a strictly higher requested
+  priority runs ahead of it (activity on an unrelated blocked volume or during retry backoff
+  does not age it). A priority-0 job reaches effective 9 after 18 qualifying skips, but that is
+  progress, not an unconditional 18-dispatch deadline: an older priority-9 backlog still wins
+  the creation-time tie, while newer arrivals lose it. The manager refreshes lightweight job
+  summaries and loads full item details only for exceptions or when you press Details.
   A planned job is never started merely because capacity becomes free — only an explicit start
   or resume submits it, and resuming revalidates permissions, identities and target decisions.
   Slow directory planning can be cancelled from the manager; cancellation stops enumeration

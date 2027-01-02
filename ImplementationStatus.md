@@ -1,3 +1,52 @@
+## 2027-01-02 — CORE.UX.4 fast small-file transfers with reliable dispatch delivered
+
+Implemented on short-lived branch `feat/core-ux-4-fast-small-files` from reviewed `main`
+`07815451` (after CORE.UX.3 squash `1d886a74`, PR #114): `0bf683c9` corrected the historical
+benchmark labels/clarification and added the instrumented release harness; `ba0b08fc` separated
+dispatch correctness fixes (in-flight reservation cap, claim-failure/cancel/launch-failure slot
+release, useful-yield only when releasing the current job unblocks the candidate, clarified
+qualifying-skip fairness with older-backlog tie and unrelated-volume/retry exclusion);
+`fe65abdc` removed measured overhead (completion-condvar + cheap-state wait with 50 ms
+cross-instance fallback and exact detail once, summary index/SQL aggregate + revision-reused
+completed history + bounded on-demand detail/Details drill-down, duplicate staging/cleanup
+persists combined with durable pre-publish/published-before-backup-removal invariants preserved,
+cheap revision-gated boundary setting check); `0f8b2760` clippy/test determinism tidy;
+`55400182` retained session-started job detail for review/retry until dismissal while boot
+history stays summary-only. Report and evidence:
+[Docs/COREUX4-FastSmallFiles-2027-01-02.md](Docs/COREUX4-FastSmallFiles-2027-01-02.md).
+
+- **Measured causes confirmed.** Baseline 1,000×4 KiB on warm NTFS: durable queue wrote/committed
+  7,004 times (~7/file), sync wait decoded 1,445,000 item rows and 1,444 full jobs with ~1.2 s
+  read-lock wait, and old manager poll decoded 83,000 item rows/82 full jobs. Final release
+  interleaved 3-rep medians: headless 9.89→6.61 s (-33.2%), sync 11.81→6.56 s (-44.4%), poll
+  10.32→6.73 s, new manager path 6.62 s; durable overhead above direct fell 7,218→3,934 ms
+  (-45.5%) with direct comparable (~2.67 s); writes/commits 7,004→4,004 (4/file); sync rows
+  decoded 1,445,000→3,000, full job loads 1,444→2, lock wait 1,177→49 ms; manager rows decoded
+  3,000/2 full loads vs baseline poll 83,000/82. 10,000×4 KiB final: none 66.48 s, sync 66.33 s,
+  manager 68.69 s (baseline none 97.86 s); 64 MiB verify off/on exact queue runs 145.6/184.5 ms
+  (baseline 159.4/206.3); nested 1,000-file/1,026-item tree exact contents 6.45 s `none`,
+  7.13 s `manager`.
+- **Safety evidence.** Reservation/cap and claim-race tests; pause/stop claim cancellation;
+  launch-failure revert/requeue; two-volume useful-yield/no-restart order `a1,a2,b1,c,b2`;
+  retry-delayed no-yield/no-aging; fairness older-backlog order and unrelated-volume skip
+  exclusion; new changed publish+backup-removal persist boundary reopen→Paused resumed once
+  without recopy; existing 999-of-1,000 locked-file, rate edits, planning cancel, pause/stop,
+  competing destinations, editor replacements, fallback claims, cleanup claims and v20–v22
+  recovery retained. Faults are simulated isolated-profile barriers; no real hardware unplug,
+  manual RTL click-through, model download, paid inference or release.
+- **Local verification.** Windows 11 stable Rust, `--offline --locked`: fmt exit 0; strict
+  workspace Clippy exit 0; coreux4 dispatch 8, perf 5, `file_transfers::tests` 70 passed/3
+  ignored; model 135; transfer-window 3; i18n_keys 8; workspace 101 suites/5086 passed/0
+  failed/48 ignored; all-targets 87 suites/5063 passed/0 failed/48 ignored; Windows GNU
+  cross-check exit 0 (147 s); workspace release build exit 0 (545 s). Hosted CI/merge:
+  pending at this commit.
+- **Limits.** Per-file durable journal still costs 4 commits/non-replacing copy; summary SQL
+  aggregates active items each refresh; topology by volume identity; priority at verified file
+  boundaries; cooperative OS cancellation; no CLI/MCP priority/rate parity; nested baseline
+  release comparison skipped because old baseline harness assertion counted files not directory
+  items (fixed in final harness); warm-cache local timings are not universal guarantees.
+
+
 ## 2027-01-02 — CORE.UX.3 real transfer priority and responsive controls delivered
 
 Implemented on short-lived branch `feat/core-ux-3-priority-dispatch` from `main` `181efeba`

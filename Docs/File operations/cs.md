@@ -22,8 +22,14 @@ z cílového panelu — můžete napsat jinou cestu. Volby dialogu:
   a účinné nastavení se zobrazují odděleně. Správce přenosů ukazuje, proč úloha čeká (odmlka
   před opakováním, obsazený svazek, kapacita nebo dokončování velkého souboru). Neznámou
   topologii zařízení bere konzervativně jako jeden sdílený svazek; stejné účinné priority
-  jdou v pořadí vzniku a stárnutí (jeden stupeň za dvě předběhnutí vyšší prioritou) brání
-  vyhladovění. Naplánovaná úloha se nespustí jen uvolněním kapacity – spouští ji až výslovné
+  jdou v pořadí vzniku. Stárnutí zvyšuje čekající úloze prioritu o jeden stupeň za dvě
+  kvalifikovaná předběhnutí: úloha musí být odeslaná, připravená k pokusu a vejít se do
+  kapacity, zatímco před ní běží úloha s vyšší požadovanou prioritou (aktivita na jiném
+  zablokovaném svazku nebo během odmlky před opakováním ji nestárne). Úloha s prioritou 0
+  dosáhne účinné 9 po 18 kvalifikovaných předběhnutích, ale to je pokrok, nikoli bezpodmínečná
+  lhůta 18 dispatchů: starší backlog priority 9 stále vyhraje při shodě podle času vzniku,
+  nové příchozí úlohy prohrají. Správce obnovuje odlehčené souhrny úloh a plné detaily položek
+  načítá jen pro výjimky nebo po stisku tlačítka Detaily. Naplánovaná úloha se nespustí jen uvolněním kapacity – spouští ji až výslovné
   spuštění nebo obnovení, které znovu ověří oprávnění, identity a rozhodnutí o cíli. Pomalé
   procházení adresářů lze ve správci zrušit; zrušení zastaví výčet mezi položkami a pozdní
   výsledek plánování se označí jako zastavený, nikdy se nezkopíruje.

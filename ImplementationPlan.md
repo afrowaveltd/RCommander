@@ -17225,6 +17225,25 @@ EN/CS/AR both trees and help updated. AI remains optional. Broader CLI/MCP expan
 parity, local AI diagnostics, WOPS and hardware benchmarks remain separate; CORE.UX is not
 complete.
 
+#### 2027-01-02 — CORE.UX.4 fast small-file transfers with reliable dispatch (implemented)
+
+Focused slice per [Docs/COREUX4-FastSmallFiles-2027-01-02.md](Docs/COREUX4-FastSmallFiles-2027-01-02.md)
+after CORE.UX.3 / PR #114 (`1d886a74`, reviewed main `07815451`): corrected historical benchmark
+labels/clarification and added the instrumented phase/counter harness; dispatch correctness fixes
+separate from performance (in-flight global+bottleneck reservation held across selection to durable
+claim without holding the dispatcher lock across I/O, revision-race requeue/recovery and
+cancellation/launch-failure slot release, useful-yield only when releasing the current job alone
+would unblock the higher-priority candidate, clarified qualifying-skip fairness with older-backlog
+tie behaviour and unrelated-volume/retry exclusion); measured overhead removal without weakening
+recovery (completion-condvar + cheap-state wait with 50 ms cross-instance fallback and exact detail
+load once, lightweight summary index/SQL aggregate and revision-reused completed history with
+bounded on-demand detail/exception loading and Details drill-down, duplicate staging/cleanup
+persists combined while retaining durable pre-publish intent, on-created identity, published marker
+before backup removal and verified publication before cleanup, and cheap revision-gated boundary
+setting checks). AI remains optional. Broader CLI/MCP expansion, priority/rate parity, local AI
+diagnostics, WOPS, hardware benchmarks and releases remain separate; CORE.UX follows the
+owner-approved order.
+
 ## WOPS.1–5 — Token House workplace policies and recovery (planned, 2027-01-01)
 
 [Agent recovery and operating policies](Docs/Workplace/AgentRecoveryAndPolicies-2027-01-01.md) records the owner's decisions,
